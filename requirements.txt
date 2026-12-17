@@ -1,0 +1,15 @@
+numpy
+pandas[pyarrow]
+scipy
+matplotlib
+statsmodels
+scikit-learn
+lightgbm
+torch
+chronos-forecasting>=2.0
+huggingface_hub
+streamlit
+plotly
+pytest
+jupyter
+sap-rpt-oss @ git+https://github.com/SAP-samples/sap-rpt-1-oss
