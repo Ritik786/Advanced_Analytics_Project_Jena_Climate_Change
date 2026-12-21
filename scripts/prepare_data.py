@@ -10,6 +10,7 @@ Usage:
 
 from __future__ import annotations
 
+import logging
 import sys
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from jena_forecast.quality import build_report  # noqa: E402
 
 
 def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     if not config.RAW_CSV_PATH.exists():
         print(f"Missing {config.RAW_CSV_PATH}. Run: python scripts/download_data.py")
         return 1

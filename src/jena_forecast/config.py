@@ -24,8 +24,10 @@ RAW_CSV_PATH: Path = RAW_DATA_DIR / "jena_climate_2009_2016.csv"
 HOURLY_DATA_PATH: Path = PROCESSED_DATA_DIR / "jena_hourly.parquet"
 DATA_QUALITY_REPORT_PATH: Path = REPORTS_DIR / "data_quality.md"
 EDA_SUMMARY_PATH: Path = REPORTS_DIR / "eda_summary.md"
-# EDA informs modelling decisions, so it only looks at the training split.
-EDA_SPLITS: tuple[str, ...] = ("train",)
+EDA_COVARIATE_TABLE_PATH: Path = REPORTS_DIR / "eda_covariate_correlation.csv"
+# EDA (exploratory-analysis spec) uses the training period only.
+EDA_COVARIATES: tuple[str, ...] = ("rh (%)", "p (mbar)", "wv (m/s)")  # humidity, pressure, wind
+EDA_EXAMPLE_WEEK_START: pd.Timestamp = pd.Timestamp("2014-07-07 00:00:00")  # a Monday
 
 DATETIME_COLUMN: str = "Date Time"
 DATETIME_FORMAT: str = "%d.%m.%Y %H:%M:%S"
@@ -42,15 +44,16 @@ SENTINEL_VALUE: float = -9999.0
 WIND_SPEED_COLUMN: str = "wv (m/s)"
 MAX_WIND_SPEED_COLUMN: str = "max. wv (m/s)"
 WIND_DIRECTION_COLUMN: str = "wd (deg)"
-# Plausible physical bounds; values outside are set to NaN before aggregation.
+# Plausibility checks (data-preparation spec): after cleaning, any value outside these
+# bounds stops the pipeline with an error.
 PLAUSIBLE_RANGES: dict[str, tuple[float, float]] = {
-    "p (mbar)": (850.0, 1100.0),
-    "T (degC)": (-40.0, 45.0),
-    "rh (%)": (0.0, 100.0),
-    "wv (m/s)": (0.0, 60.0),
-    "max. wv (m/s)": (0.0, 80.0),
-    "wd (deg)": (0.0, 360.0),
+    "T (degC)": (-30.0, 40.0),
+    "wv (m/s)": (0.0, float("inf")),
+    "max. wv (m/s)": (0.0, float("inf")),
 }
+# Hourly gaps up to this length are filled by time-based linear interpolation; longer
+# gaps are filled with the value one season earlier, flagged and listed in the report.
+MAX_INTERPOLATION_GAP_HOURS: int = 6
 
 # --- Splits (inclusive, hourly timestamps) -----------------------------------
 # Train: 2009-2014 | Tune/validation: 2015 | Test: 2016 (final evaluation only).
@@ -64,6 +67,18 @@ TEST_END: pd.Timestamp = pd.Timestamp("2016-12-31 23:00:00")
 # --- Forecasting setup -------------------------------------------------------
 HORIZONS: tuple[int, ...] = (1, 24, 168)  # hours ahead
 SEASON_LENGTH: int = 24  # daily seasonality in hourly data
+
+# --- Features (feature-engineering spec) -------------------------------------
+# Lag 0 = temperature at the origin t itself (known at t: the hour ending at t).
+FEATURE_TARGET_LAGS: tuple[int, ...] = (0, *range(1, 25), 48, 168)  # hours
+FEATURE_ROLLING_WINDOWS: tuple[int, ...] = (24, 168)  # hours, values strictly before t
+FEATURE_COVARIATES: dict[str, str] = {  # short feature prefix -> data column
+    "rh": "rh (%)",  # humidity
+    "p": "p (mbar)",  # pressure
+    "wv": "wv (m/s)",  # wind speed
+}
+FEATURE_COVARIATE_LAGS: tuple[int, ...] = (1, 24)  # hours; never lag 0
+DAYS_PER_YEAR: float = 365.25
 
 # --- Evaluation --------------------------------------------------------------
 RESULTS_DIR: Path = REPORTS_DIR / "results"

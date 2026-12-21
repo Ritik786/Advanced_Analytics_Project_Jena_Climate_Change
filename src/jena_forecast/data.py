@@ -1,11 +1,15 @@
 """Load, clean and resample the Jena Climate data to an hourly, gap-free series.
 
+Spec: openspec/specs/data-preparation/spec.md
+
 Pipeline (see `prepare`):
-    1. load_raw          parse timestamps from the raw 10-minute CSV
-    2. clean_raw         sort, drop duplicates, sentinel/implausible values -> NaN
-    3. to_hourly         aggregate 10-minute readings into hour-ending hourly values
-    4. impute_hourly     fill hours with no readings causally (no look-ahead)
-    5. assign_split      label each hour train / val / test
+    1. load_raw / parse_raw  parse timestamps into a sorted DatetimeIndex (no rows lost)
+    2. clean_raw             drop duplicate timestamps (first kept), -9999 -> NaN
+    3. check_plausibility    stop with an error on implausible values
+    4. to_hourly             aggregate 10-minute readings into hour-ending hourly values
+    5. fill_hourly           continuous hourly grid; short gaps (<= 6 h) interpolated,
+                             longer gaps filled from one season earlier, flagged, reported
+    6. assign_split          label each hour train / val / test
 
 Hourly convention: the value at timestamp t summarises readings in (t - 1h, t].
 It is therefore fully known at time t, so using it as a feature at t leaks nothing.
@@ -13,6 +17,7 @@ It is therefore fully known at time t, so using it as a feature at t leaks nothi
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -21,9 +26,16 @@ import pandas as pd
 
 from jena_forecast import config
 
+log = logging.getLogger(__name__)
+
 SPLIT_COLUMN = "split"
 N_READINGS_COLUMN = "n_readings"
 IMPUTED_COLUMN = "imputed"
+INDEX_NAME = "timestamp"
+
+
+class PlausibilityError(ValueError):
+    """A cleaned value lies outside its plausible range."""
 
 
 def freq_to_timedelta(freq: str) -> pd.Timedelta:
@@ -40,48 +52,53 @@ class CleaningStats:
     raw_end: pd.Timestamp | None = None
     out_of_order_steps: int = 0
     duplicate_rows_dropped: int = 0
-    conflicting_duplicate_timestamps: int = 0
+    exact_duplicate_rows: int = 0
     sentinel_values: dict[str, int] = field(default_factory=dict)
-    implausible_values: dict[str, int] = field(default_factory=dict)
     missing_before_cleaning: dict[str, int] = field(default_factory=dict)
     clean_rows: int = 0
 
 
 # --- 1. Load -----------------------------------------------------------------
+def parse_raw(df: pd.DataFrame) -> pd.DataFrame:
+    """Parse the `Date Time` column into a sorted DatetimeIndex, keeping every row.
+
+    The sort is stable, so rows with the same timestamp stay in file order and
+    "first occurrence" keeps its meaning. The number of backward steps in the file
+    is stored in `attrs["out_of_order_steps"]`.
+    """
+    ts = pd.to_datetime(df[config.DATETIME_COLUMN], format=config.DATETIME_FORMAT)
+    out = df.drop(columns=config.DATETIME_COLUMN)
+    out.index = pd.DatetimeIndex(ts, name=INDEX_NAME)
+    out = out.sort_index(kind="stable")
+    out.attrs["out_of_order_steps"] = int((ts.diff() < pd.Timedelta(0)).sum())
+    return out
+
+
 def load_raw(path: Path = config.RAW_CSV_PATH) -> pd.DataFrame:
-    """Read the raw CSV and parse the timestamp column (kept as a column, unsorted)."""
-    df = pd.read_csv(path)
-    df[config.DATETIME_COLUMN] = pd.to_datetime(
-        df[config.DATETIME_COLUMN], format=config.DATETIME_FORMAT
-    )
-    return df
+    """Read the raw CSV into a frame with a sorted DatetimeIndex (see parse_raw)."""
+    return parse_raw(pd.read_csv(path))
 
 
 # --- 2. Clean ----------------------------------------------------------------
 def clean_raw(df: pd.DataFrame) -> tuple[pd.DataFrame, CleaningStats]:
-    """Return a sorted, de-duplicated 10-minute frame indexed by timestamp.
-
-    - exact duplicate rows are dropped; if one timestamp has *different* values,
-      the first occurrence is kept and the conflict is counted;
-    - sentinel values (-9999) and physically implausible values become NaN.
-    """
-    ts_col = config.DATETIME_COLUMN
+    """Drop duplicate timestamps (first occurrence kept) and turn -9999 into NaN."""
     stats = CleaningStats(
         raw_rows=len(df),
-        raw_start=df[ts_col].min(),
-        raw_end=df[ts_col].max(),
-        out_of_order_steps=int((df[ts_col].diff() < pd.Timedelta(0)).sum()),
+        raw_start=df.index.min(),
+        raw_end=df.index.max(),
+        out_of_order_steps=int(df.attrs.get("out_of_order_steps", 0)),
         missing_before_cleaning={c: int(n) for c, n in df.isna().sum().items() if n},
     )
-
-    deduped = df.drop_duplicates()
-    stats.duplicate_rows_dropped = len(df) - len(deduped)
-    conflicts = deduped[ts_col].duplicated()
-    stats.conflicting_duplicate_timestamps = int(conflicts.sum())
-    deduped = deduped[~conflicts]
-
-    out = deduped.sort_values(ts_col).set_index(ts_col)
-    out.index.name = "timestamp"
+    duplicated = df.index.duplicated(keep="first")
+    stats.duplicate_rows_dropped = int(duplicated.sum())
+    stats.exact_duplicate_rows = int(df.reset_index().duplicated().sum())
+    log.info(
+        "Dropped %d rows with duplicate timestamps (%d of them exact copies).",
+        stats.duplicate_rows_dropped,
+        stats.exact_duplicate_rows,
+    )
+    out = df[~duplicated].copy()
+    out.attrs = {}
 
     for col in out.columns:
         is_sentinel = out[col] == config.SENTINEL_VALUE
@@ -89,16 +106,22 @@ def clean_raw(df: pd.DataFrame) -> tuple[pd.DataFrame, CleaningStats]:
             stats.sentinel_values[col] = int(is_sentinel.sum())
             out.loc[is_sentinel, col] = np.nan
 
-    for col, (lo, hi) in config.PLAUSIBLE_RANGES.items():
-        if col not in out.columns:
-            continue
-        bad = out[col].notna() & ~out[col].between(lo, hi)
-        if bad.any():
-            stats.implausible_values[col] = int(bad.sum())
-            out.loc[bad, col] = np.nan
-
     stats.clean_rows = len(out)
     return out, stats
+
+
+def check_plausibility(df: pd.DataFrame) -> None:
+    """Raise PlausibilityError naming the column and timestamp of the first bad value."""
+    for col, (lo, hi) in config.PLAUSIBLE_RANGES.items():
+        if col not in df.columns:
+            continue
+        bad = df[col].notna() & ~df[col].between(lo, hi)
+        if bad.any():
+            ts = df.index[bad.to_numpy()][0]
+            raise PlausibilityError(
+                f"Implausible value in '{col}' at {ts}: {df.at[ts, col]} "
+                f"(allowed {lo} to {hi}); {int(bad.sum())} value(s) out of range."
+            )
 
 
 def find_gaps(index: pd.DatetimeIndex, expected: str = config.RAW_FREQUENCY) -> pd.DataFrame:
@@ -121,7 +144,8 @@ def to_hourly(df: pd.DataFrame) -> pd.DataFrame:
 
     Most columns are averaged; max. wind speed takes the maximum; wind direction
     is the direction of the mean wind vector (a plain mean of angles is wrong,
-    e.g. mean(350, 10) should be 0, not 180).
+    e.g. mean(350, 10) should be 0, not 180). These two exceptions to "hourly
+    means" were agreed with the spec owner; the spec text is to be amended.
     """
     resampler = dict(closed="right", label="right")
     wv, wd = config.WIND_SPEED_COLUMN, config.WIND_DIRECTION_COLUMN
@@ -147,38 +171,79 @@ def to_hourly(df: pd.DataFrame) -> pd.DataFrame:
     return hourly[[c for c in df.columns if c in hourly.columns] + [N_READINGS_COLUMN]]
 
 
-# --- 4. Impute ---------------------------------------------------------------
-def impute_hourly(
+# --- 4. Fill gaps ------------------------------------------------------------
+def nan_runs(values: pd.Series) -> pd.DataFrame:
+    """Runs of consecutive NaN: one row per run with start/end position and length."""
+    isna = values.isna().to_numpy()
+    if not isna.any():
+        return pd.DataFrame(columns=["start", "end", "length"], dtype="int64")
+    edges = np.diff(np.concatenate([[0], isna.astype(int), [0]]))
+    starts = np.flatnonzero(edges == 1)
+    ends = np.flatnonzero(edges == -1) - 1
+    return pd.DataFrame({"start": starts, "end": ends, "length": ends - starts + 1})
+
+
+def fill_hourly(
     hourly: pd.DataFrame,
     start: pd.Timestamp = config.TRAIN_START,
     end: pd.Timestamp = config.TEST_END,
+    max_gap: int = config.MAX_INTERPOLATION_GAP_HOURS,
     season_length: int = config.SEASON_LENGTH,
-) -> pd.DataFrame:
-    """Reindex to a complete hourly grid and fill gaps causally.
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Reindex to a continuous hourly grid and fill missing values.
 
-    Each missing value at t is filled with the value at t - season_length
-    (seasonal naive), applied repeatedly so long gaps are covered; anything still
-    missing (no history yet) is forward-filled. Only past values are used, so
-    no information crosses forward into later splits. Leading hours with no
-    history at all are dropped, and the grid never extends past the last observed hour.
+    - gaps of up to `max_gap` hours (with values on both sides): time-based linear
+      interpolation;
+    - longer gaps: value one season earlier (past data only), repeated through the
+      gap; each is returned in the gap table so it can be reported.
+    Leading hours without history are dropped; the grid never extends past the last
+    observed hour. Returns (filled frame, gap table).
     """
     end = min(end, hourly.index.max())
     grid = pd.date_range(start, end, freq=config.FREQUENCY, name=hourly.index.name)
     out = hourly.reindex(grid)
     value_cols = [c for c in out.columns if c != N_READINGS_COLUMN]
-
     imputed = out[config.TARGET_COLUMN].isna()
+
+    gap_rows = []
     for col in value_cols:
-        series = out[col].to_numpy(copy=True)
-        for i in np.flatnonzero(np.isnan(series)):
-            if i >= season_length and not np.isnan(series[i - season_length]):
-                series[i] = series[i - season_length]
-        out[col] = pd.Series(series, index=out.index).ffill()
+        series = out[col]
+        runs = nan_runs(series)
+        interpolated = series.interpolate(method="time", limit_area="inside")
+        values = series.to_numpy(copy=True)
+        for run in runs.itertuples(index=False):
+            inside = run.start > 0 and run.end < len(values) - 1
+            short = run.length <= max_gap and inside
+            if short:
+                values[run.start : run.end + 1] = interpolated.to_numpy()[run.start : run.end + 1]
+            else:
+                for i in range(run.start, run.end + 1):
+                    if i >= season_length and not np.isnan(values[i - season_length]):
+                        values[i] = values[i - season_length]
+            gap_rows.append(
+                {
+                    "column": col,
+                    "first_hour": grid[run.start],
+                    "last_hour": grid[run.end],
+                    "hours": int(run.length),
+                    "method": "linear interpolation" if short
+                    else f"value {season_length} h earlier",
+                }
+            )
+        out[col] = pd.Series(values, index=grid).ffill()
 
     out[N_READINGS_COLUMN] = out[N_READINGS_COLUMN].fillna(0).astype("int64")
     out[IMPUTED_COLUMN] = imputed
     first_complete = out[value_cols].notna().all(axis=1).idxmax()
-    return out.loc[first_complete:]
+    out = out.loc[first_complete:]
+    gaps = pd.DataFrame(gap_rows, columns=["column", "first_hour", "last_hour", "hours", "method"])
+    gaps = gaps[gaps["last_hour"] >= first_complete].reset_index(drop=True)
+    return out, gaps
+
+
+def long_gaps(gaps: pd.DataFrame, max_gap: int = config.MAX_INTERPOLATION_GAP_HOURS) -> pd.DataFrame:
+    """Gaps longer than `max_gap` hours (these are listed in the data-quality report)."""
+    return gaps[gaps["hours"] > max_gap].reset_index(drop=True)
 
 
 # --- 5. Splits ---------------------------------------------------------------
@@ -266,19 +331,29 @@ def timezone_verdict(dst: pd.DataFrame) -> str:
 class PreparationResult:
     hourly: pd.DataFrame
     stats: CleaningStats
-    gaps: pd.DataFrame
-    filled_per_column: dict[str, int]
+    gaps: pd.DataFrame  # gaps in the raw 10-minute record
+    hourly_gaps: pd.DataFrame  # filled hourly gaps per column (fill_hourly)
     dst: pd.DataFrame = field(default_factory=pd.DataFrame)
+
+    @property
+    def filled_per_column(self) -> dict[str, int]:
+        if self.hourly_gaps.empty:
+            return {}
+        return {c: int(n) for c, n in self.hourly_gaps.groupby("column")["hours"].sum().items()}
 
 
 def prepare(raw: pd.DataFrame) -> PreparationResult:
-    """Run the full pipeline on the raw frame."""
+    """Run the full pipeline on a parsed raw frame (see load_raw / parse_raw)."""
+    dst = check_dst_transitions(raw.index.to_series())
     clean, stats = clean_raw(raw)
+    check_plausibility(clean)
     gaps = find_gaps(clean.index)
-    resampled = to_hourly(clean)
-    hourly = impute_hourly(resampled)
-    before = resampled.reindex(hourly.index).drop(columns=N_READINGS_COLUMN)
-    filled = {c: int(n) for c, n in before.isna().sum().items() if n}
+    hourly, hourly_gaps = fill_hourly(to_hourly(clean))
     hourly[SPLIT_COLUMN] = assign_split(hourly.index)
-    dst = check_dst_transitions(raw[config.DATETIME_COLUMN])
-    return PreparationResult(hourly, stats, gaps, filled, dst)
+    return PreparationResult(hourly, stats, gaps, hourly_gaps, dst)
+
+
+def split_bounds(hourly: pd.DataFrame) -> pd.DataFrame:
+    """First and last timestamp of each split, in time order."""
+    b = hourly.reset_index().groupby(SPLIT_COLUMN)[INDEX_NAME].agg(["min", "max"])
+    return b.reindex([s for s in ("train", "val", "test") if s in b.index])

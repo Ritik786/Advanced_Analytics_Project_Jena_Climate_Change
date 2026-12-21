@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 
 from jena_forecast import config
-from jena_forecast.data import prepare
+from jena_forecast.data import parse_raw, prepare
 from jena_forecast.quality import build_report
 
 
@@ -19,7 +19,7 @@ def _synthetic_result():
         }
     )
     raw.loc[10, config.WIND_SPEED_COLUMN] = config.SENTINEL_VALUE
-    return prepare(raw)
+    return prepare(parse_raw(raw))
 
 
 def test_report_has_all_sections():

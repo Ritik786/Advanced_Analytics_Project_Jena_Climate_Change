@@ -1,10 +1,13 @@
 """Run the exploratory data analysis on the prepared hourly data.
 
+Spec: openspec/specs/exploratory-analysis/spec.md
+
 Reads   data/processed/jena_hourly.parquet   (run scripts/prepare_data.py first)
 Writes  reports/figures/*.png
         reports/eda_summary.md
+        reports/eda_covariate_correlation.csv
 
-Only the training split is used (config.EDA_SPLITS).
+Only the training period (2009-2014) is used.
 
 Usage:
     python scripts/run_eda.py
@@ -29,13 +32,15 @@ def main() -> int:
         return 1
 
     df = select_eda_data(pd.read_parquet(config.HOURLY_DATA_PATH))
-    print(f"EDA on splits {config.EDA_SPLITS}: {len(df):,} hours")
+    print(f"EDA on the training period: {len(df):,} hours")
 
     stats = compute_stats(df)
     figures = make_figures(df, stats, config.FIGURES_DIR)
     for path in figures:
         print(f"Wrote {path}")
 
+    stats.covariate_table.to_csv(config.EDA_COVARIATE_TABLE_PATH)
+    print(f"Wrote {config.EDA_COVARIATE_TABLE_PATH}")
     config.EDA_SUMMARY_PATH.write_text(build_summary(stats, figures), encoding="utf-8")
     print(f"Wrote {config.EDA_SUMMARY_PATH}")
     return 0

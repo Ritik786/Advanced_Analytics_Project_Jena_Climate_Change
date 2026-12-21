@@ -10,7 +10,7 @@ from jena_forecast.data import (
     N_READINGS_COLUMN,
     SPLIT_COLUMN,
     PreparationResult,
-    freq_to_timedelta,
+    long_gaps,
     timezone_verdict,
     validate_hourly,
 )
@@ -56,15 +56,15 @@ def build_report(result: PreparationResult) -> str:
         "",
         "| Issue | Count | Handling |",
         "|---|---|---|",
-        f"| Exact duplicate rows | {stats.duplicate_rows_dropped:,} | dropped |",
-        f"| Same timestamp, different values | {stats.conflicting_duplicate_timestamps:,} "
-        "| first occurrence kept |",
+        f"| Rows with a duplicate timestamp | {stats.duplicate_rows_dropped:,} "
+        f"({stats.exact_duplicate_rows:,} exact copies) | dropped, first occurrence kept |",
         f"| Timestamps going backwards | {stats.out_of_order_steps:,} | rows sorted by time |",
         f"| Sentinel `{config.SENTINEL_VALUE:g}` values | "
         f"{sum(stats.sentinel_values.values()):,} | set to missing "
         f"({_counts(stats.sentinel_values)}) |",
-        f"| Physically implausible values | {sum(stats.implausible_values.values()):,} "
-        f"| set to missing ({_counts(stats.implausible_values)}) |",
+        "| Implausible values after cleaning | 0 | checked: "
+        + ", ".join(f"`{c}` in [{lo:g}, {hi:g}]" for c, (lo, hi) in config.PLAUSIBLE_RANGES.items())
+        + "; any violation stops the pipeline |",
         f"| Missing (NaN) cells in the file | "
         f"{sum(stats.missing_before_cleaning.values()):,} | left missing until imputation |",
         f"| Gaps in the 10-minute record | {len(gaps):,} "
@@ -93,16 +93,29 @@ def build_report(result: PreparationResult) -> str:
         f"- Mean for most variables; maximum for `{config.MAX_WIND_SPEED_COLUMN}`; "
         f"`{config.WIND_DIRECTION_COLUMN}` is the direction of the mean wind vector "
         "(missing for perfectly calm hours, then imputed like other gaps).",
-        f"- Hours with no readings are filled **causally**: value from "
-        f"{config.SEASON_LENGTH} h earlier (seasonal naive, season length "
-        f"{config.SEASON_LENGTH}), then forward-fill. No back-filling or interpolation, "
-        "so nothing from a later split leaks into an earlier one.",
+        f"- Continuous hourly index. Gaps of up to {config.MAX_INTERPOLATION_GAP_HOURS} h are "
+        "filled by **time-based linear interpolation** (this uses the value after the gap, "
+        "i.e. slightly after a forecast origin inside the gap). Longer gaps are filled with "
+        f"the value **{config.SEASON_LENGTH} h earlier** (past data only), flagged and listed "
+        "below.",
         f"- Extra columns: `{N_READINGS_COLUMN}` (10-minute readings of the target in the "
         f"hour), `{IMPUTED_COLUMN}` (target was imputed), `{SPLIT_COLUMN}`.",
         "",
         f"Hourly values filled per column: {_counts(result.filled_per_column)}.",
         "",
     ]
+
+    hg = result.hourly_gaps
+    short = hg[hg["hours"] <= config.MAX_INTERPOLATION_GAP_HOURS] if len(hg) else hg
+    lines += [
+        f"Short gaps (≤ {config.MAX_INTERPOLATION_GAP_HOURS} h) interpolated: {len(short):,} "
+        f"gaps, {int(short['hours'].sum()) if len(short) else 0:,} hourly values.",
+        "",
+        f"### Long gaps (> {config.MAX_INTERPOLATION_GAP_HOURS} h)",
+        "",
+    ]
+    lg = long_gaps(hg)
+    lines += [lg.to_markdown(index=False), ""] if len(lg) else ["None.", ""]
 
     counts = hourly[N_READINGS_COLUMN].value_counts().sort_index()
     lines += [
@@ -111,13 +124,6 @@ def build_report(result: PreparationResult) -> str:
         _table(counts.rename("hours").rename_axis("readings in hour").to_frame(), ".0f"),
         "",
     ]
-
-    imputed_hours = hourly.index[hourly[IMPUTED_COLUMN]]
-    if len(imputed_hours):
-        runs = (imputed_hours.to_series().diff() != freq_to_timedelta(config.FREQUENCY)).cumsum()
-        blocks = imputed_hours.to_series().groupby(runs.to_numpy()).agg(["first", "last", "count"])
-        blocks.columns = ["first hour", "last hour", "hours"]
-        lines += ["### Imputed target hours", "", blocks.to_markdown(index=False), ""]
 
     by_split = (
         hourly.groupby(SPLIT_COLUMN)
