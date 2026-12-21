@@ -11,6 +11,7 @@ from jena_forecast.data import (
     SPLIT_COLUMN,
     PreparationResult,
     freq_to_timedelta,
+    timezone_verdict,
     validate_hourly,
 )
 
@@ -82,6 +83,8 @@ def build_report(result: PreparationResult) -> str:
     else:
         lines += ["None.", ""]
 
+    lines += _timezone_section(result.dst)
+
     lines += [
         "## Hourly preparation",
         "",
@@ -140,3 +143,28 @@ def build_report(result: PreparationResult) -> str:
         "",
     ]
     return "\n".join(lines)
+
+
+def _timezone_section(dst: pd.DataFrame) -> list[str]:
+    verdict = timezone_verdict(dst)
+    conclusion = {
+        "fixed offset": "**the timestamps use a fixed UTC offset with no daylight-saving "
+        "time.** This check cannot tell *which* fixed offset (e.g. UTC or UTC+1).",
+        "local time with DST": "**the timestamps are local time with daylight-saving time** "
+        "(missing hour in March, repeated hour in October).",
+        "inconclusive": "**inconclusive**: the switch hours show neither a clean fixed "
+        "offset nor a consistent DST pattern; see the table.",
+    }[verdict]
+    lines = [
+        "### Timezone of the timestamps",
+        "",
+        f"Raw readings in the hour after {config.DST_SWITCH_HOUR:02d}:00 on every "
+        f"daylight-saving switch date ({len(dst)} dates). With DST the hour is skipped in "
+        "spring and repeated in autumn.",
+        "",
+        f"Conclusion: {conclusion}",
+        "",
+    ]
+    if len(dst):
+        lines += [dst.to_markdown(index=False), ""]
+    return lines

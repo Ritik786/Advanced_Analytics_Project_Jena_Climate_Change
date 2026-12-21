@@ -173,3 +173,50 @@ def test_freq_to_timedelta():
 
     assert freq_to_timedelta("h") == pd.Timedelta(hours=1)
     assert freq_to_timedelta("10min") == pd.Timedelta(minutes=10)
+
+
+# --- timezone / DST check ----------------------------------------------------
+def test_last_sunday():
+    from jena_forecast.data import last_sunday
+
+    assert last_sunday(2009, 3) == pd.Timestamp("2009-03-29")
+    assert last_sunday(2016, 10) == pd.Timestamp("2016-10-30")
+    assert last_sunday(2010, 10) == pd.Timestamp("2010-10-31")  # month ends on a Sunday
+
+
+def _year_of_10min(year):
+    return pd.Series(pd.date_range(f"{year}-01-01 00:10", f"{year}-12-31 23:50", freq="10min"))
+
+
+def test_dst_check_detects_fixed_offset():
+    from jena_forecast.data import check_dst_transitions, timezone_verdict
+
+    dst = check_dst_transitions(_year_of_10min(2012))
+    assert list(dst["switch"]) == ["spring forward", "fall back"]
+    assert (dst["readings_in_hour"] == 6).all()
+    assert timezone_verdict(dst) == "fixed offset"
+
+
+def test_dst_check_detects_local_time_with_dst():
+    from jena_forecast.data import check_dst_transitions, timezone_verdict
+
+    ts = _year_of_10min(2012)
+    spring = pd.Timestamp("2012-03-25 02:00")
+    fall = pd.Timestamp("2012-10-28 02:00")
+    ts = ts[~((ts > spring) & (ts < spring + pd.Timedelta(hours=1)))]  # skipped hour
+    repeated = ts[(ts > fall) & (ts <= fall + pd.Timedelta(hours=1))]
+    ts = pd.concat([ts, repeated])  # repeated hour
+    dst = check_dst_transitions(ts)
+    assert dst.loc[dst["switch"] == "spring forward", "readings_in_hour"].item() < 6
+    assert dst.loc[dst["switch"] == "fall back", "duplicate_timestamps"].item() == 6
+    assert timezone_verdict(dst) == "local time with DST"
+
+
+def test_dst_check_inconclusive_when_mixed_or_empty():
+    from jena_forecast.data import check_dst_transitions, timezone_verdict
+
+    ts = _year_of_10min(2012)
+    fall = pd.Timestamp("2012-10-28 02:00")
+    ts = pd.concat([ts, ts[(ts > fall) & (ts <= fall + pd.Timedelta(hours=1))]])  # only autumn odd
+    assert timezone_verdict(check_dst_transitions(ts)) == "inconclusive"
+    assert timezone_verdict(pd.DataFrame()) == "inconclusive"

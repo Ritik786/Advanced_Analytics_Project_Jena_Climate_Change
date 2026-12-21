@@ -38,3 +38,9 @@ def test_report_has_all_sections():
 def test_report_counts_sentinels():
     report = build_report(_synthetic_result())
     assert f"`{config.WIND_SPEED_COLUMN}`: 1" in report
+
+
+def test_report_states_timezone_conclusion():
+    report = build_report(_synthetic_result())
+    assert "### Timezone of the timestamps" in report
+    assert "Conclusion:" in report

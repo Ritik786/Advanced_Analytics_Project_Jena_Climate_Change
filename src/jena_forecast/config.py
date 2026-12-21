@@ -23,12 +23,18 @@ RAW_ZIP_PATH: Path = RAW_DATA_DIR / "jena_climate_2009_2016.csv.zip"
 RAW_CSV_PATH: Path = RAW_DATA_DIR / "jena_climate_2009_2016.csv"
 HOURLY_DATA_PATH: Path = PROCESSED_DATA_DIR / "jena_hourly.parquet"
 DATA_QUALITY_REPORT_PATH: Path = REPORTS_DIR / "data_quality.md"
+EDA_SUMMARY_PATH: Path = REPORTS_DIR / "eda_summary.md"
+# EDA informs modelling decisions, so it only looks at the training split.
+EDA_SPLITS: tuple[str, ...] = ("train",)
 
 DATETIME_COLUMN: str = "Date Time"
 DATETIME_FORMAT: str = "%d.%m.%Y %H:%M:%S"
 TARGET_COLUMN: str = "T (degC)"
 FREQUENCY: str = "h"  # raw data is 10-minute; we forecast hourly
 RAW_FREQUENCY: str = "10min"
+# EU daylight-saving switches: last Sunday of March / October, clock change at 02:00 local.
+DST_SWITCH_MONTHS: tuple[int, int] = (3, 10)
+DST_SWITCH_HOUR: int = 2
 
 # --- Cleaning ----------------------------------------------------------------
 # The raw file marks missing wind readings with -9999.
@@ -58,6 +64,11 @@ TEST_END: pd.Timestamp = pd.Timestamp("2016-12-31 23:00:00")
 # --- Forecasting setup -------------------------------------------------------
 HORIZONS: tuple[int, ...] = (1, 24, 168)  # hours ahead
 SEASON_LENGTH: int = 24  # daily seasonality in hourly data
+
+# --- Evaluation --------------------------------------------------------------
+RESULTS_DIR: Path = REPORTS_DIR / "results"
+VAL_BACKTEST_CSV: Path = RESULTS_DIR / "backtest_val.csv"
+VAL_BACKTEST_REPORT: Path = REPORTS_DIR / "backtest_val.md"
 
 # --- Reproducibility ---------------------------------------------------------
 SEED: int = 42

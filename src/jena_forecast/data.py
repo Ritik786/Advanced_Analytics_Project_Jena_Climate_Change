@@ -210,12 +210,65 @@ def validate_hourly(df: pd.DataFrame) -> list[str]:
     return problems
 
 
+# --- Timezone check ----------------------------------------------------------
+def last_sunday(year: int, month: int) -> pd.Timestamp:
+    """Midnight at the start of the last Sunday of the given month."""
+    last_day = pd.Timestamp(year=year, month=month, day=1) + pd.offsets.MonthEnd(0)
+    return last_day - pd.Timedelta(days=(last_day.weekday() - 6) % 7)
+
+
+def check_dst_transitions(timestamps: pd.Series) -> pd.DataFrame:
+    """Count raw readings in the hour where a DST clock change would happen.
+
+    In local time with DST the hour after DST_SWITCH_HOUR is skipped in March
+    (too few readings) and repeated in October (too many / duplicate timestamps).
+    Uses the raw, uncleaned timestamps so duplicates are still visible.
+    """
+    ts = pd.Series(pd.to_datetime(timestamps)).reset_index(drop=True)
+    expected = int(pd.Timedelta(hours=1) / freq_to_timedelta(config.RAW_FREQUENCY))
+    rows = []
+    for year in range(ts.min().year, ts.max().year + 1):
+        for month in config.DST_SWITCH_MONTHS:
+            start = last_sunday(year, month) + pd.Timedelta(hours=config.DST_SWITCH_HOUR)
+            in_hour = ts[(ts > start) & (ts <= start + pd.Timedelta(hours=1))]
+            if start < ts.min() or start > ts.max():
+                continue
+            rows.append(
+                {
+                    "date": start.date(),
+                    "switch": "spring forward" if month == min(config.DST_SWITCH_MONTHS)
+                    else "fall back",
+                    "readings_in_hour": len(in_hour),
+                    "expected": expected,
+                    "duplicate_timestamps": int(in_hour.duplicated().sum()),
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def timezone_verdict(dst: pd.DataFrame) -> str:
+    """'fixed offset', 'local time with DST' or 'inconclusive' from check_dst_transitions."""
+    if dst.empty:
+        return "inconclusive"
+    normal = (dst["readings_in_hour"] == dst["expected"]) & (dst["duplicate_timestamps"] == 0)
+    if normal.all():
+        return "fixed offset"
+    spring = dst[dst["switch"] == "spring forward"]
+    fall = dst[dst["switch"] == "fall back"]
+    if (spring["readings_in_hour"] < spring["expected"]).all() and (
+        (fall["readings_in_hour"] > fall["expected"]) | (fall["duplicate_timestamps"] > 0)
+    ).all():
+        return "local time with DST"
+    return "inconclusive"
+
+
 @dataclass
 class PreparationResult:
     hourly: pd.DataFrame
     stats: CleaningStats
     gaps: pd.DataFrame
     filled_per_column: dict[str, int]
+    dst: pd.DataFrame = field(default_factory=pd.DataFrame)
 
 
 def prepare(raw: pd.DataFrame) -> PreparationResult:
@@ -227,4 +280,5 @@ def prepare(raw: pd.DataFrame) -> PreparationResult:
     before = resampled.reindex(hourly.index).drop(columns=N_READINGS_COLUMN)
     filled = {c: int(n) for c, n in before.isna().sum().items() if n}
     hourly[SPLIT_COLUMN] = assign_split(hourly.index)
-    return PreparationResult(hourly, stats, gaps, filled)
+    dst = check_dst_transitions(raw[config.DATETIME_COLUMN])
+    return PreparationResult(hourly, stats, gaps, filled, dst)

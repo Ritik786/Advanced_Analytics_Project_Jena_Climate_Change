@@ -1,0 +1,4 @@
+model,horizon,n_forecasts,mae
+SeasonalNaive(m=24),1,8760,2.74334398782344
+SeasonalNaive(m=24),24,8760,2.74334398782344
+SeasonalNaive(m=24),168,8760,4.761357686453577

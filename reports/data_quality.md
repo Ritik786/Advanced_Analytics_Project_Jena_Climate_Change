@@ -31,6 +31,31 @@ Rows after cleaning: 420,224.
 | 2014-09-24 17:00:00 | 2014-09-25 09:00:00 |                 95 | 0 days 16:00:00 |
 | 2016-10-25 10:30:00 | 2016-10-28 12:50:00 |                445 | 3 days 02:20:00 |
 
+### Timezone of the timestamps
+
+Raw readings in the hour after 02:00 on every daylight-saving switch date (16 dates). With DST the hour is skipped in spring and repeated in autumn.
+
+Conclusion: **the timestamps use a fixed UTC offset with no daylight-saving time.** This check cannot tell *which* fixed offset (e.g. UTC or UTC+1).
+
+| date       | switch         |   readings_in_hour |   expected |   duplicate_timestamps |
+|:-----------|:---------------|-------------------:|-----------:|-----------------------:|
+| 2009-03-29 | spring forward |                  6 |          6 |                      0 |
+| 2009-10-25 | fall back      |                  6 |          6 |                      0 |
+| 2010-03-28 | spring forward |                  6 |          6 |                      0 |
+| 2010-10-31 | fall back      |                  6 |          6 |                      0 |
+| 2011-03-27 | spring forward |                  6 |          6 |                      0 |
+| 2011-10-30 | fall back      |                  6 |          6 |                      0 |
+| 2012-03-25 | spring forward |                  6 |          6 |                      0 |
+| 2012-10-28 | fall back      |                  6 |          6 |                      0 |
+| 2013-03-31 | spring forward |                  6 |          6 |                      0 |
+| 2013-10-27 | fall back      |                  6 |          6 |                      0 |
+| 2014-03-30 | spring forward |                  6 |          6 |                      0 |
+| 2014-10-26 | fall back      |                  6 |          6 |                      0 |
+| 2015-03-29 | spring forward |                  6 |          6 |                      0 |
+| 2015-10-25 | fall back      |                  6 |          6 |                      0 |
+| 2016-03-27 | spring forward |                  6 |          6 |                      0 |
+| 2016-10-30 | fall back      |                  6 |          6 |                      0 |
+
 ## Hourly preparation
 
 - **Hourly value at t = aggregate of the readings in (t − 1 h, t]**. Each value is fully known at time t, so no future information leaks into a forecast made at t.
