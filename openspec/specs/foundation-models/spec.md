@@ -1,0 +1,63 @@
+# foundation-models Specification
+
+Owner: Ritik Advani · Reviewer: Shivam
+
+## Purpose
+The new methods not covered in class: Amazon Chronos-2 (time-series foundation model) and
+SAP RPT-1-OSS (tabular foundation model), plus LightGBM as an ML benchmark. All implement the
+common interface from the evaluation spec.
+
+## Requirements
+
+### Requirement: Chronos-2 univariate
+The system SHALL forecast temperature with `amazon/chronos-2` via `Chronos2Pipeline` from the
+`chronos-forecasting` package (version ≥ 2.0), zero-shot, using the history up to the origin as
+context. The median is the point forecast; quantiles 0.1 and 0.9 give q10 and q90.
+
+#### Scenario: Context ends at the origin
+- **WHEN** Chronos-2 forecasts from an origin
+- **THEN** the context passed to the model ends exactly at the origin timestamp
+
+#### Scenario: Quantiles are ordered
+- **WHEN** Chronos-2 returns a forecast
+- **THEN** q10 ≤ median ≤ q90 for every hour
+
+### Requirement: Chronos-2 with past covariates
+The system SHALL also run Chronos-2 with humidity, pressure and wind speed as past-only
+covariates (no future covariate values).
+
+#### Scenario: No future covariates
+- **WHEN** Chronos-2 is called with covariates
+- **THEN** no covariate values after the origin are passed in
+
+### Requirement: Context length
+The system SHALL make the Chronos-2 context length configurable and choose it on the 2015
+validation period from at least three options (e.g. 512, 2048, 8192 hours).
+
+#### Scenario: Tuned on validation only
+- **WHEN** the context length is chosen
+- **THEN** only 2015 results are used
+
+### Requirement: SAP RPT-1-OSS regression
+The system SHALL forecast temperature with `SAP_RPT_OSS_Regressor` from `sap-rpt-1-oss`, using the
+feature tables from the feature-engineering spec (one model per horizon). The context is a sample
+of the most recent training rows (size configurable, default 2,000) so it fits in GPU memory.
+
+#### Scenario: Context uses past rows only
+- **WHEN** RPT-1 predicts at an origin
+- **THEN** every context row has a target timestamp at or before the origin
+
+### Requirement: LightGBM benchmark
+The system SHALL train LightGBM regressors on the same feature tables as RPT-1 (one per horizon),
+with early stopping on 2015 and a fixed seed.
+
+#### Scenario: Same features as RPT-1
+- **WHEN** LightGBM and RPT-1 are trained for a horizon
+- **THEN** they use exactly the same feature columns
+
+### Requirement: Device handling
+The system SHALL use a GPU when available and fall back to CPU, and log which device was used.
+
+#### Scenario: CPU fallback
+- **WHEN** no GPU is available
+- **THEN** the models still run on CPU and a message says so
