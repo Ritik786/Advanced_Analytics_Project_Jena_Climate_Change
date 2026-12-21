@@ -11,11 +11,10 @@
 
 | Issue | Count | Handling |
 |---|---|---|
-| Exact duplicate rows | 327 | dropped |
-| Same timestamp, different values | 0 | first occurrence kept |
+| Rows with a duplicate timestamp | 327 (327 exact copies) | dropped, first occurrence kept |
 | Timestamps going backwards | 2 | rows sorted by time |
 | Sentinel `-9999` values | 38 | set to missing (`wv (m/s)`: 18, `max. wv (m/s)`: 20) |
-| Physically implausible values | 0 | set to missing (none) |
+| Implausible values after cleaning | 0 | checked: `T (degC)` in [-30, 40], `wv (m/s)` in [0, inf], `max. wv (m/s)` in [0, inf]; any violation stops the pipeline |
 | Missing (NaN) cells in the file | 0 | left missing until imputation |
 | Gaps in the 10-minute record | 5 (544 readings) | see below |
 
@@ -60,10 +59,47 @@ Conclusion: **the timestamps use a fixed UTC offset with no daylight-saving time
 
 - **Hourly value at t = aggregate of the readings in (t − 1 h, t]**. Each value is fully known at time t, so no future information leaks into a forecast made at t.
 - Mean for most variables; maximum for `max. wv (m/s)`; `wd (deg)` is the direction of the mean wind vector (missing for perfectly calm hours, then imputed like other gaps).
-- Hours with no readings are filled **causally**: value from 24 h earlier (seasonal naive, season length 24), then forward-fill. No back-filling or interpolation, so nothing from a later split leaks into an earlier one.
+- Continuous hourly index. Gaps of up to 6 h are filled by **time-based linear interpolation** (this uses the value after the gap, i.e. slightly after a forecast origin inside the gap). Longer gaps are filled with the value **24 h earlier** (past data only), flagged and listed below.
 - Extra columns: `n_readings` (10-minute readings of the target in the hour), `imputed` (target was imputed), `split`.
 
-Hourly values filled per column: `p (mbar)`: 88, `T (degC)`: 88, `Tpot (K)`: 88, `Tdew (degC)`: 88, `rh (%)`: 88, `VPmax (mbar)`: 88, `VPact (mbar)`: 88, `VPdef (mbar)`: 88, `sh (g/kg)`: 88, `H2OC (mmol/mol)`: 88, `rho (g/m**3)`: 88, `wv (m/s)`: 91, `max. wv (m/s)`: 91, `wd (deg)`: 140.
+Hourly values filled per column: `H2OC (mmol/mol)`: 88, `T (degC)`: 88, `Tdew (degC)`: 88, `Tpot (K)`: 88, `VPact (mbar)`: 88, `VPdef (mbar)`: 88, `VPmax (mbar)`: 88, `max. wv (m/s)`: 91, `p (mbar)`: 88, `rh (%)`: 88, `rho (g/m**3)`: 88, `sh (g/kg)`: 88, `wd (deg)`: 140, `wv (m/s)`: 91.
+
+Short gaps (≤ 6 h) interpolated: 6 gaps, 18 hourly values.
+
+### Long gaps (> 6 h)
+
+| column          | first_hour          | last_hour           |   hours | method             |
+|:----------------|:--------------------|:--------------------|--------:|:-------------------|
+| p (mbar)        | 2014-09-24 18:00:00 | 2014-09-25 08:00:00 |      15 | value 24 h earlier |
+| p (mbar)        | 2016-10-25 12:00:00 | 2016-10-28 12:00:00 |      73 | value 24 h earlier |
+| T (degC)        | 2014-09-24 18:00:00 | 2014-09-25 08:00:00 |      15 | value 24 h earlier |
+| T (degC)        | 2016-10-25 12:00:00 | 2016-10-28 12:00:00 |      73 | value 24 h earlier |
+| Tpot (K)        | 2014-09-24 18:00:00 | 2014-09-25 08:00:00 |      15 | value 24 h earlier |
+| Tpot (K)        | 2016-10-25 12:00:00 | 2016-10-28 12:00:00 |      73 | value 24 h earlier |
+| Tdew (degC)     | 2014-09-24 18:00:00 | 2014-09-25 08:00:00 |      15 | value 24 h earlier |
+| Tdew (degC)     | 2016-10-25 12:00:00 | 2016-10-28 12:00:00 |      73 | value 24 h earlier |
+| rh (%)          | 2014-09-24 18:00:00 | 2014-09-25 08:00:00 |      15 | value 24 h earlier |
+| rh (%)          | 2016-10-25 12:00:00 | 2016-10-28 12:00:00 |      73 | value 24 h earlier |
+| VPmax (mbar)    | 2014-09-24 18:00:00 | 2014-09-25 08:00:00 |      15 | value 24 h earlier |
+| VPmax (mbar)    | 2016-10-25 12:00:00 | 2016-10-28 12:00:00 |      73 | value 24 h earlier |
+| VPact (mbar)    | 2014-09-24 18:00:00 | 2014-09-25 08:00:00 |      15 | value 24 h earlier |
+| VPact (mbar)    | 2016-10-25 12:00:00 | 2016-10-28 12:00:00 |      73 | value 24 h earlier |
+| VPdef (mbar)    | 2014-09-24 18:00:00 | 2014-09-25 08:00:00 |      15 | value 24 h earlier |
+| VPdef (mbar)    | 2016-10-25 12:00:00 | 2016-10-28 12:00:00 |      73 | value 24 h earlier |
+| sh (g/kg)       | 2014-09-24 18:00:00 | 2014-09-25 08:00:00 |      15 | value 24 h earlier |
+| sh (g/kg)       | 2016-10-25 12:00:00 | 2016-10-28 12:00:00 |      73 | value 24 h earlier |
+| H2OC (mmol/mol) | 2014-09-24 18:00:00 | 2014-09-25 08:00:00 |      15 | value 24 h earlier |
+| H2OC (mmol/mol) | 2016-10-25 12:00:00 | 2016-10-28 12:00:00 |      73 | value 24 h earlier |
+| rho (g/m**3)    | 2014-09-24 18:00:00 | 2014-09-25 08:00:00 |      15 | value 24 h earlier |
+| rho (g/m**3)    | 2016-10-25 12:00:00 | 2016-10-28 12:00:00 |      73 | value 24 h earlier |
+| wv (m/s)        | 2014-09-24 18:00:00 | 2014-09-25 08:00:00 |      15 | value 24 h earlier |
+| wv (m/s)        | 2016-10-25 12:00:00 | 2016-10-28 12:00:00 |      73 | value 24 h earlier |
+| max. wv (m/s)   | 2014-09-24 18:00:00 | 2014-09-25 08:00:00 |      15 | value 24 h earlier |
+| max. wv (m/s)   | 2016-10-25 12:00:00 | 2016-10-28 12:00:00 |      73 | value 24 h earlier |
+| wd (deg)        | 2009-01-28 01:00:00 | 2009-01-29 06:00:00 |      30 | value 24 h earlier |
+| wd (deg)        | 2010-03-22 20:00:00 | 2010-03-23 05:00:00 |      10 | value 24 h earlier |
+| wd (deg)        | 2014-09-24 18:00:00 | 2014-09-25 08:00:00 |      15 | value 24 h earlier |
+| wd (deg)        | 2016-10-25 12:00:00 | 2016-10-28 12:00:00 |      73 | value 24 h earlier |
 
 ### Readings per hour (target)
 
@@ -76,13 +112,6 @@ Hourly values filled per column: `p (mbar)`: 88, `T (degC)`: 88, `Tpot (K)`: 88,
 |                  4 |       1 |
 |                  5 |       2 |
 |                  6 |   70033 |
-
-### Imputed target hours
-
-| first hour          | last hour           |   hours |
-|:--------------------|:--------------------|--------:|
-| 2014-09-24 18:00:00 | 2014-09-25 08:00:00 |      15 |
-| 2016-10-25 12:00:00 | 2016-10-28 12:00:00 |      73 |
 
 ## Splits (target `T (degC)`)
 
@@ -109,4 +138,4 @@ Hourly values filled per column: `p (mbar)`: 88, `T (degC)`: 88, `Tpot (K)`: 88,
 | rho (g/m**3)    | 1216.10 | 39.92 | 1073.05 | 1213.84 | 1392.00 |
 | wv (m/s)        |    2.13 |  1.47 |    0.00 |    1.77 |   12.82 |
 | max. wv (m/s)   |    4.41 |  2.61 |    0.00 |    3.80 |   23.50 |
-| wd (deg)        |  176.32 | 85.51 |    0.01 |  198.43 |  359.99 |
+| wd (deg)        |  176.31 | 85.51 |    0.01 |  198.41 |  359.99 |
