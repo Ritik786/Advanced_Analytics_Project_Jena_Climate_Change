@@ -22,11 +22,29 @@ DATA_URL: str = (
 RAW_ZIP_PATH: Path = RAW_DATA_DIR / "jena_climate_2009_2016.csv.zip"
 RAW_CSV_PATH: Path = RAW_DATA_DIR / "jena_climate_2009_2016.csv"
 HOURLY_DATA_PATH: Path = PROCESSED_DATA_DIR / "jena_hourly.parquet"
+DATA_QUALITY_REPORT_PATH: Path = REPORTS_DIR / "data_quality.md"
 
 DATETIME_COLUMN: str = "Date Time"
 DATETIME_FORMAT: str = "%d.%m.%Y %H:%M:%S"
 TARGET_COLUMN: str = "T (degC)"
 FREQUENCY: str = "h"  # raw data is 10-minute; we forecast hourly
+RAW_FREQUENCY: str = "10min"
+
+# --- Cleaning ----------------------------------------------------------------
+# The raw file marks missing wind readings with -9999.
+SENTINEL_VALUE: float = -9999.0
+WIND_SPEED_COLUMN: str = "wv (m/s)"
+MAX_WIND_SPEED_COLUMN: str = "max. wv (m/s)"
+WIND_DIRECTION_COLUMN: str = "wd (deg)"
+# Plausible physical bounds; values outside are set to NaN before aggregation.
+PLAUSIBLE_RANGES: dict[str, tuple[float, float]] = {
+    "p (mbar)": (850.0, 1100.0),
+    "T (degC)": (-40.0, 45.0),
+    "rh (%)": (0.0, 100.0),
+    "wv (m/s)": (0.0, 60.0),
+    "max. wv (m/s)": (0.0, 80.0),
+    "wd (deg)": (0.0, 360.0),
+}
 
 # --- Splits (inclusive, hourly timestamps) -----------------------------------
 # Train: 2009-2014 | Tune/validation: 2015 | Test: 2016 (final evaluation only).

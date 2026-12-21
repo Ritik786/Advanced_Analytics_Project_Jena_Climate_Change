@@ -1,0 +1,142 @@
+"""Build the Markdown data-quality report for the prepared hourly data."""
+
+from __future__ import annotations
+
+import pandas as pd
+
+from jena_forecast import config
+from jena_forecast.data import (
+    IMPUTED_COLUMN,
+    N_READINGS_COLUMN,
+    SPLIT_COLUMN,
+    PreparationResult,
+    freq_to_timedelta,
+    validate_hourly,
+)
+
+_SPLIT_ORDER = ("train", "val", "test")
+
+
+def _table(df: pd.DataFrame, floatfmt: str = ".2f") -> str:
+    return df.to_markdown(floatfmt=floatfmt)
+
+
+def _counts(d: dict[str, int]) -> str:
+    if not d:
+        return "none"
+    return ", ".join(f"`{k}`: {v:,}" for k, v in d.items())
+
+
+def build_report(result: PreparationResult) -> str:
+    """Return the data-quality report as Markdown."""
+    hourly, stats, gaps = result.hourly, result.stats, result.gaps
+    target = config.TARGET_COLUMN
+    problems = validate_hourly(hourly)
+    lines: list[str] = ["# Data-quality report: Jena Climate 2009–2016", ""]
+
+    lines += [
+        "## Summary",
+        "",
+        f"- Raw file: `{config.RAW_CSV_PATH.relative_to(config.PROJECT_ROOT).as_posix()}`, "
+        f"{stats.raw_rows:,} rows of 10-minute readings, "
+        f"{stats.raw_start} to {stats.raw_end}.",
+        f"- Output: `{config.HOURLY_DATA_PATH.relative_to(config.PROJECT_ROOT).as_posix()}`, "
+        f"{len(hourly):,} hourly rows, {hourly.index.min()} to {hourly.index.max()}.",
+        f"- Target `{target}`: {int(hourly[IMPUTED_COLUMN].sum()):,} hours imputed "
+        f"({hourly[IMPUTED_COLUMN].mean():.2%}).",
+        "- Final checks: "
+        + ("**all passed** (sorted, unique, regular hourly grid, no missing values, "
+           "every hour in a split)." if not problems else "**FAILED**: " + "; ".join(problems)),
+        "",
+    ]
+
+    lines += [
+        "## Raw-data issues and how they were handled",
+        "",
+        "| Issue | Count | Handling |",
+        "|---|---|---|",
+        f"| Exact duplicate rows | {stats.duplicate_rows_dropped:,} | dropped |",
+        f"| Same timestamp, different values | {stats.conflicting_duplicate_timestamps:,} "
+        "| first occurrence kept |",
+        f"| Timestamps going backwards | {stats.out_of_order_steps:,} | rows sorted by time |",
+        f"| Sentinel `{config.SENTINEL_VALUE:g}` values | "
+        f"{sum(stats.sentinel_values.values()):,} | set to missing "
+        f"({_counts(stats.sentinel_values)}) |",
+        f"| Physically implausible values | {sum(stats.implausible_values.values()):,} "
+        f"| set to missing ({_counts(stats.implausible_values)}) |",
+        f"| Missing (NaN) cells in the file | "
+        f"{sum(stats.missing_before_cleaning.values()):,} | left missing until imputation |",
+        f"| Gaps in the 10-minute record | {len(gaps):,} "
+        f"({int(gaps['missing_readings'].sum()) if len(gaps) else 0:,} readings) "
+        "| see below |",
+        "",
+        f"Rows after cleaning: {stats.clean_rows:,}.",
+        "",
+    ]
+
+    lines += ["### Gaps in the 10-minute record", ""]
+    if len(gaps):
+        g = gaps.copy()
+        g["duration"] = g["first_after"] - g["last_before"]
+        lines += [_table(g.set_index("last_before")), ""]
+    else:
+        lines += ["None.", ""]
+
+    lines += [
+        "## Hourly preparation",
+        "",
+        "- **Hourly value at t = aggregate of the readings in (t − 1 h, t]**. Each value is "
+        "fully known at time t, so no future information leaks into a forecast made at t.",
+        f"- Mean for most variables; maximum for `{config.MAX_WIND_SPEED_COLUMN}`; "
+        f"`{config.WIND_DIRECTION_COLUMN}` is the direction of the mean wind vector "
+        "(missing for perfectly calm hours, then imputed like other gaps).",
+        f"- Hours with no readings are filled **causally**: value from "
+        f"{config.SEASON_LENGTH} h earlier (seasonal naive, season length "
+        f"{config.SEASON_LENGTH}), then forward-fill. No back-filling or interpolation, "
+        "so nothing from a later split leaks into an earlier one.",
+        f"- Extra columns: `{N_READINGS_COLUMN}` (10-minute readings of the target in the "
+        f"hour), `{IMPUTED_COLUMN}` (target was imputed), `{SPLIT_COLUMN}`.",
+        "",
+        f"Hourly values filled per column: {_counts(result.filled_per_column)}.",
+        "",
+    ]
+
+    counts = hourly[N_READINGS_COLUMN].value_counts().sort_index()
+    lines += [
+        "### Readings per hour (target)",
+        "",
+        _table(counts.rename("hours").rename_axis("readings in hour").to_frame(), ".0f"),
+        "",
+    ]
+
+    imputed_hours = hourly.index[hourly[IMPUTED_COLUMN]]
+    if len(imputed_hours):
+        runs = (imputed_hours.to_series().diff() != freq_to_timedelta(config.FREQUENCY)).cumsum()
+        blocks = imputed_hours.to_series().groupby(runs.to_numpy()).agg(["first", "last", "count"])
+        blocks.columns = ["first hour", "last hour", "hours"]
+        lines += ["### Imputed target hours", "", blocks.to_markdown(index=False), ""]
+
+    by_split = (
+        hourly.groupby(SPLIT_COLUMN)
+        .agg(
+            start=(target, lambda s: s.index.min()),
+            end=(target, lambda s: s.index.max()),
+            hours=(target, "size"),
+            imputed=(IMPUTED_COLUMN, "sum"),
+            mean=(target, "mean"),
+            std=(target, "std"),
+            min=(target, "min"),
+            max=(target, "max"),
+        )
+        .reindex(list(_SPLIT_ORDER))
+    )
+    lines += [f"## Splits (target `{target}`)", "", _table(by_split), ""]
+
+    summary = hourly.drop(columns=[SPLIT_COLUMN, IMPUTED_COLUMN, N_READINGS_COLUMN]).describe().T
+    lines += [
+        "## All variables (hourly, after preparation)",
+        "",
+        _table(summary[["mean", "std", "min", "50%", "max"]]),
+        "",
+    ]
+    return "\n".join(lines)
