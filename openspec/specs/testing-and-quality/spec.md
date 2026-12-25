@@ -39,9 +39,18 @@ all models on 2016 and saves results and figures.
 - **THEN** `reports/results.csv` and all figures are regenerated
 
 ### Requirement: Sanity check against baseline
-The system SHALL flag any model whose 1-hour MASE is below 0.3 or which beats seasonal naive by an
-implausible margin, so it is reviewed for leakage before results are reported.
+The system SHALL flag any model whose MAE at any horizon is below 50 % of the naive model's MAE at
+the same horizon and evaluation period (`config.LEAKAGE_MAE_RATIO`), so it is reviewed for leakage
+before results are reported.
 
 #### Scenario: Suspicious result is flagged
-- **WHEN** a model's 1-hour MASE is 0.1
-- **THEN** a warning is printed and the result is marked "check for leakage" in the results table
+- **WHEN** a model's MAE at some horizon is below half of Naive's MAE at that horizon
+- **THEN** a warning is printed and every row of that model is marked "check for leakage" in the results table
+
+#### Scenario: Plausible result is not flagged
+- **WHEN** a model's MAE is at least half of Naive's at every horizon
+- **THEN** it is not flagged
+
+#### Scenario: No naive reference
+- **WHEN** the results of an evaluation period contain no Naive model
+- **THEN** a warning is printed and the rows are marked "not checked"

@@ -10,11 +10,20 @@ from `src/jena_forecast/config.py`.
 ### Requirement: Common forecaster interface
 Every model SHALL implement `Forecaster` with `fit(y_train)` and `predict(history, horizon)`.
 `fit` receives the hourly training target only. `predict` receives the hourly target up to and
-including the forecast origin and SHALL return `horizon` values for origin + 1 h … origin + horizon h.
+including the forecast origin and SHALL return a `Forecast` for origin + 1 h … origin + horizon h:
+a `median` (the point forecast) and optional `q10` and `q90` (`config.QUANTILES`), both or neither.
 
 #### Scenario: Forecast length matches horizon
 - **WHEN** `predict(history, horizon=H)` is called
-- **THEN** it returns exactly H finite values, one per hour after the origin
+- **THEN** it returns a `Forecast` whose median has exactly H finite values, one per hour after the origin
+
+#### Scenario: Quantiles are ordered
+- **WHEN** a `Forecast` has `q10` and `q90`
+- **THEN** they have the same length as the median and q10 ≤ median ≤ q90 for every hour; otherwise it is refused
+
+#### Scenario: Point-only model
+- **WHEN** a model provides no quantiles (e.g. naive, seasonal naive)
+- **THEN** `q10` and `q90` are empty and its interval coverage is reported as missing
 
 ### Requirement: Seasonal naive baseline
 `SeasonalNaive` SHALL forecast origin + h with the last observed value at the same position in the
@@ -52,9 +61,38 @@ be passed to the backtest.
 - **THEN** it raises an error before any model is fitted
 
 ### Requirement: Scoring
-Results SHALL report MAE in °C per model and horizon, together with the number of scored forecasts.
-Target hours whose temperature was imputed SHALL be excluded from scoring.
+Results SHALL report, per model and horizon: RMSE and MAE in °C of the median, MASE, coverage
+(the share of scored targets with q10 ≤ actual ≤ q90; missing for point-only models) and
+`n_origins` (the number of scored forecast origins). Target hours whose temperature was imputed
+SHALL be excluded from scoring.
+
+#### Scenario: Metrics by hand
+- **WHEN** errors and intervals are known for a few forecasts
+- **THEN** RMSE, MAE, MASE, coverage and n_origins equal the values computed by hand
 
 #### Scenario: Imputed targets are not scored
 - **WHEN** a target hour is flagged `imputed`
-- **THEN** it is left out of the MAE and of the forecast count
+- **THEN** it is left out of every metric and of `n_origins`
+
+### Requirement: MASE scale
+MASE SHALL divide the MAE by the in-sample MAE of the one-step seasonal naive forecast,
+|y_t − y_{t−24}|, over the training period only. Pairs with an imputed hour SHALL be left out.
+
+#### Scenario: MASE scale uses training data only
+- **WHEN** the MASE scale is computed
+- **THEN** it uses only hours up to the end of the training period, and changing later values does not change it
+
+### Requirement: Shared results file
+Every backtest run SHALL add its results to `reports/results.csv` (`config.RESULTS_CSV`) with the
+columns model, horizon, period_start, period_end, n_origins, rmse, mae, mase, coverage, flag and
+run_date. A re-run of the same model, horizon and evaluation period SHALL replace its earlier row
+rather than add a duplicate. The `flag` column holds the leakage check of the testing-and-quality
+spec, recomputed for the whole file.
+
+#### Scenario: Re-running a backtest
+- **WHEN** the same model is backtested again on the same period
+- **THEN** results.csv has one row per model, horizon and period, holding the latest result
+
+#### Scenario: Older file layout
+- **WHEN** results.csv was written with other columns
+- **THEN** it is rewritten with exactly the columns above
