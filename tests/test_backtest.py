@@ -8,9 +8,20 @@ import pandas as pd
 import pytest
 
 from jena_forecast import config
-from jena_forecast.backtest import backtest, check_period, rolling_forecasts, score
+from jena_forecast.backtest import (
+    LEAKAGE_FLAG,
+    RESULT_COLUMNS,
+    append_results,
+    backtest,
+    check_period,
+    flag_leakage,
+    mase_scale,
+    rolling_forecasts,
+    score,
+)
 from jena_forecast.data import IMPUTED_COLUMN
-from jena_forecast.models import Forecaster, SeasonalNaive
+from jena_forecast.baselines import Naive, SeasonalNaive
+from jena_forecast.models import Forecast, Forecaster
 
 T = config.TARGET_COLUMN
 H = config.HORIZONS
@@ -41,7 +52,7 @@ class Spy(Forecaster):
 
     def predict(self, history, horizon):
         self.calls.append(history.index.max())
-        return np.zeros(horizon)
+        return Forecast(np.zeros(horizon))
 
 
 # Scenario: Models never see the future
@@ -93,14 +104,73 @@ def test_check_period_allows_test_only_when_explicit():
 
 
 # Requirement: Scoring
-def test_score_mae_by_hand():
-    fc = pd.DataFrame(
-        {"model": "m", "horizon": [1, 1, 24], "forecast": [1.0, 3.0, 0.0], "actual": [2.0, 1.0, 4.0]}
-    )
-    res = score(fc).set_index("horizon")
-    assert res.loc[1, "mae"] == pytest.approx(1.5)
-    assert res.loc[1, "n_forecasts"] == 2
+def test_score_metrics_by_hand():
+    fc = pd.DataFrame({
+        "model": "m",
+        "horizon": [1, 1, 24],
+        "forecast": [1.0, 3.0, 0.0],
+        "q10": [0.0, 2.5, np.nan],
+        "q90": [2.5, 3.5, np.nan],
+        "actual": [2.0, 1.0, 4.0],
+    })
+    res = score(fc, mase_scale=2.0).set_index("horizon")
+    assert list(res.columns) == ["model", "n_origins", "rmse", "mae", "mase", "coverage"]
+    assert res.loc[1, "n_origins"] == 2
+    assert res.loc[1, "mae"] == pytest.approx(1.5)  # |1-2|, |3-1|
+    assert res.loc[1, "rmse"] == pytest.approx(np.sqrt((1 + 4) / 2))
+    assert res.loc[1, "mase"] == pytest.approx(1.5 / 2.0)
+    assert res.loc[1, "coverage"] == pytest.approx(0.5)  # 2.0 inside [0, 2.5]; 1.0 not in [2.5, 3.5]
     assert res.loc[24, "mae"] == pytest.approx(4.0)
+    assert res.loc[24, "rmse"] == pytest.approx(4.0)
+    assert np.isnan(res.loc[24, "coverage"])  # point-only forecast: no coverage
+
+
+def test_coverage_counts_interval_bounds_as_inside():
+    fc = pd.DataFrame({"model": "m", "horizon": 1, "forecast": [1.0, 1.0],
+                       "q10": [0.0, 0.0], "q90": [2.0, 2.0], "actual": [0.0, 2.0]})
+    assert score(fc, 1.0)["coverage"].iloc[0] == 1.0
+
+
+def test_mase_scale_is_seasonal_naive_mae_on_training_only():
+    idx = pd.date_range(config.TRAIN_END - pd.Timedelta(days=9) + pd.Timedelta(hours=1),
+                        config.TRAIN_END + pd.Timedelta(days=5), freq="h")
+    y = pd.Series(np.arange(len(idx), dtype=float), index=idx)  # y_t - y_{t-24} = 24
+    y[y.index > config.TRAIN_END] = 1e6  # validation values must not matter
+    assert mase_scale(y) == pytest.approx(24.0)
+
+
+def test_mase_scale_skips_imputed_pairs():
+    idx = pd.date_range(config.TRAIN_END - pd.Timedelta(days=4) + pd.Timedelta(hours=1),
+                        config.TRAIN_END, freq="h")
+    y = pd.Series(np.arange(len(idx), dtype=float), index=idx)
+    imputed = pd.Series(False, index=idx)
+    y.iloc[60] = 1000.0
+    imputed.iloc[60] = True  # removes the pairs (60-24, 60) and (60, 60+24)
+    assert mase_scale(y, imputed) == pytest.approx(24.0)
+
+
+def test_backtest_reports_all_metrics_and_intervals():
+    results, fc = backtest([SeasonalNaive()], hourly_frame(), START, END)
+    assert {"n_origins", "rmse", "mae", "mase", "coverage"} <= set(results.columns)
+    assert (results["rmse"] >= results["mae"]).all()
+    assert results["coverage"].isna().all()  # SeasonalNaive is point-only
+    assert {"q10", "q90"} <= set(fc.columns) and fc["q10"].isna().all()
+    scale = mase_scale(hourly_frame()[T])
+    np.testing.assert_allclose(results["mase"], results["mae"] / scale)
+
+
+def test_model_must_return_a_forecast_of_full_length():
+    class Short(Spy):
+        def predict(self, history, horizon):
+            return Forecast(np.zeros(horizon - 1))
+
+    class Plain(Spy):
+        def predict(self, history, horizon):
+            return np.zeros(horizon)
+
+    for bad in (Short(), Plain()):
+        with pytest.raises(TypeError):
+            rolling_forecasts(bad, hourly_frame()[T], START, END)
 
 
 # Scenario: Imputed targets are not scored
@@ -110,7 +180,7 @@ def test_imputed_targets_are_not_scored():
     df.loc[flagged, IMPUTED_COLUMN] = True
     results, fc = backtest([SeasonalNaive()], df, START, END)
     n_hours = len(pd.date_range(START, END, freq="h"))
-    assert (results["n_forecasts"] == n_hours - 5).all()
+    assert (results["n_origins"] == n_hours - 5).all()
     assert not fc["target"].isin(flagged).any()
 
 
@@ -135,6 +205,7 @@ def test_run_backtest_script(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "RESULTS_DIR", tmp_path / "results")
     monkeypatch.setattr(config, "VAL_BACKTEST_CSV", tmp_path / "results" / "val.csv")
     monkeypatch.setattr(config, "VAL_BACKTEST_REPORT", tmp_path / "val.md")
+    monkeypatch.setattr(config, "RESULTS_CSV", tmp_path / "results.csv")
 
     path = Path(__file__).resolve().parents[1] / "scripts" / "run_backtest.py"
     spec = importlib.util.spec_from_file_location("run_backtest", path)
@@ -143,5 +214,93 @@ def test_run_backtest_script(tmp_path, monkeypatch):
 
     assert module.main() == 0
     out = pd.read_csv(tmp_path / "results" / "val.csv")
-    assert sorted(out["horizon"]) == sorted(H)
-    assert "MAE (°C)" in (tmp_path / "val.md").read_text(encoding="utf-8")
+    assert set(out["horizon"]) == set(H)
+    assert out["model"].nunique() == 5  # naive, seasonal naive, SES, Holt, Holt-Winters
+    report = (tmp_path / "val.md").read_text(encoding="utf-8")
+    assert "MAE (°C)" in report and "MASE" in report and "coverage" in report
+    shared = pd.read_csv(tmp_path / "results.csv")
+    assert len(shared) == 5 * len(H)
+    assert list(shared.columns) == RESULT_COLUMNS
+    es = shared[shared["model"].isin(["SES", "Holt(damped)", "HoltWinters(m=24)"])]
+    assert es["coverage"].notna().all()  # exponential smoothing models give intervals
+
+
+def _metrics(model, mae):
+    return pd.DataFrame({"model": model, "horizon": [1, 24], "n_origins": [10, 10],
+                         "rmse": mae, "mae": mae, "mase": mae, "coverage": np.nan})
+
+
+def test_append_results_adds_new_and_replaces_same_run(tmp_path):
+    path = tmp_path / "results.csv"
+    first = _metrics("A", [1.0, 2.0])
+    append_results(first, path, START, END, run_date="2026-01-01")
+    other_model = first.assign(model="B")
+    append_results(other_model, path, START, END, run_date="2026-01-01")
+    rerun = first.assign(mae=[1.5, 2.5])
+    out = append_results(rerun, path, START, END, run_date="2026-01-02")
+
+    assert len(out) == 4  # A and B, two horizons each; A's re-run replaced, not duplicated
+    a1 = out[(out["model"] == "A") & (out["horizon"] == 1)].iloc[0]
+    assert a1["mae"] == 1.5 and a1["run_date"] == "2026-01-02"
+    assert (out["period_start"] == str(START)).all()
+    assert pd.read_csv(path).shape == out.shape
+    assert list(out.columns) == RESULT_COLUMNS
+
+
+def test_append_results_drops_columns_of_an_older_layout(tmp_path):
+    path = tmp_path / "results.csv"
+    pd.DataFrame({"model": ["A"], "horizon": [1], "period_start": [str(START)],
+                  "period_end": [str(END)], "n_forecasts": [5], "mae": [1.0],
+                  "run_date": ["2026-01-01"]}).to_csv(path, index=False)
+    out = append_results(_metrics("A", [1.0, 2.0]), path, START, END, run_date="2026-01-02")
+    assert list(out.columns) == RESULT_COLUMNS and len(out) == 2
+    assert "8760.0" not in path.read_text() and "10.0" not in path.read_text()
+    assert pd.read_csv(path)["n_origins"].dtype.kind == "i"
+
+
+# Requirement (testing-and-quality): Sanity check against baseline
+def test_model_far_better_than_naive_is_flagged():
+    results = pd.concat([_metrics("Naive", [1.0, 3.0]),
+                         _metrics("Honest", [0.6, 2.5]),  # 60 % / 83 % of Naive
+                         _metrics("Leaky", [0.4, 2.9])])  # 40 % of Naive at h=1
+    with pytest.warns(UserWarning, match="Leaky"):
+        out = flag_leakage(results)
+    flags = out.groupby("model")["flag"].agg(set)
+    assert flags["Leaky"] == {LEAKAGE_FLAG}  # every row of the model is marked
+    assert flags["Honest"] == {""} and flags["Naive"] == {""}
+
+
+def test_leakage_threshold_is_half_of_naive_and_strict():
+    assert config.LEAKAGE_MAE_RATIO == 0.5 and config.LEAKAGE_REFERENCE_MODEL == "Naive"
+    results = pd.concat([_metrics("Naive", [1.0, 3.0]), _metrics("Edge", [0.5, 1.5])])
+    out = flag_leakage(results)  # exactly 50 %: not below, not flagged
+    assert (out["flag"] == "").all()
+
+
+def test_leakage_is_compared_at_the_same_horizon():
+    # M's 1 h MAE (0.9) is below half of Naive's 24 h MAE but not of Naive's 1 h MAE, so a
+    # same-horizon comparison flags only h=24 (1.4 < 0.5 * 3.0).
+    results = pd.concat([_metrics("Naive", [1.0, 3.0]), _metrics("M", [0.9, 1.4])])
+    with pytest.warns(UserWarning, match=r"\[24\]"):
+        out = flag_leakage(results)
+    assert (out.loc[out["model"] == "M", "flag"] == LEAKAGE_FLAG).all()
+
+
+def test_leakage_check_without_naive_is_marked_not_checked():
+    with pytest.warns(UserWarning, match="no Naive"):
+        out = flag_leakage(_metrics("A", [0.1, 0.1]))
+    assert out["flag"].str.startswith("not checked").all()
+
+
+def test_results_file_compares_a_later_model_with_naive(tmp_path):
+    path = tmp_path / "results.csv"
+    append_results(_metrics("Naive", [1.0, 3.0]), path, START, END)
+    out = append_results(_metrics("Leaky", [0.2, 3.0]), path, START, END)
+    assert (out.loc[out["model"] == "Leaky", "flag"] == LEAKAGE_FLAG).all()
+    assert (out.loc[out["model"] == "Naive", "flag"].fillna("") == "").all()
+
+
+def test_real_naive_is_never_flagged_against_itself():
+    results, _ = backtest([Naive(), SeasonalNaive()], hourly_frame(), START, END)
+    out = flag_leakage(results)
+    assert (out["flag"] == "").all()

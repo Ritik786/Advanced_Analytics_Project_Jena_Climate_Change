@@ -1,14 +1,55 @@
-"""Common forecaster interface and baseline models (see openspec/specs/evaluation)."""
+"""Common forecaster interface (spec: openspec/specs/evaluation).
+
+Models live in their own modules, e.g. jena_forecast.baselines.
+"""
 
 from __future__ import annotations
 
-import math
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
 
-from jena_forecast import config
+
+@dataclass(frozen=True)
+class Forecast:
+    """Forecasts for origin + 1 h ... origin + horizon h.
+
+    `median` is the point forecast. `q10` and `q90` are the 10 % and 90 % quantiles
+    (config.QUANTILES); point-only models leave both as None.
+    """
+
+    median: np.ndarray
+    q10: np.ndarray | None = None
+    q90: np.ndarray | None = None
+
+    def __post_init__(self) -> None:
+        median = np.asarray(self.median, dtype=float)
+        if median.ndim != 1 or not np.isfinite(median).all():
+            raise ValueError("median must be a 1-D array of finite values.")
+        object.__setattr__(self, "median", median)
+        if (self.q10 is None) != (self.q90 is None):
+            raise ValueError("Give both q10 and q90, or neither.")
+        if self.q10 is None:
+            return
+        q10 = np.asarray(self.q10, dtype=float)
+        q90 = np.asarray(self.q90, dtype=float)
+        if q10.shape != median.shape or q90.shape != median.shape:
+            raise ValueError("q10, median and q90 must have the same length.")
+        if not (np.isfinite(q10).all() and np.isfinite(q90).all()):
+            raise ValueError("q10 and q90 must be finite.")
+        if (q10 > median).any() or (median > q90).any():
+            raise ValueError("Quantiles must be ordered: q10 <= median <= q90.")
+        object.__setattr__(self, "q10", q10)
+        object.__setattr__(self, "q90", q90)
+
+    @property
+    def has_intervals(self) -> bool:
+        return self.q10 is not None
+
+    def __len__(self) -> int:
+        return len(self.median)
 
 
 class Forecaster(ABC):
@@ -16,8 +57,8 @@ class Forecaster(ABC):
 
     fit(y_train)               -- called once with the hourly training target.
     predict(history, horizon)  -- history is the hourly target up to and including
-                                  the forecast origin; returns `horizon` values for
-                                  origin + 1 h ... origin + horizon h.
+                                  the forecast origin; returns a Forecast with
+                                  `horizon` values for origin + 1 h ... origin + horizon h.
     """
 
     name: str = "Forecaster"
@@ -27,29 +68,5 @@ class Forecaster(ABC):
         ...
 
     @abstractmethod
-    def predict(self, history: pd.Series, horizon: int) -> np.ndarray:
+    def predict(self, history: pd.Series, horizon: int) -> Forecast:
         ...
-
-
-class SeasonalNaive(Forecaster):
-    """Forecast origin + h with the last observed value one or more seasons earlier."""
-
-    def __init__(self, season_length: int = config.SEASON_LENGTH):
-        self.season_length = season_length
-        self.name = f"SeasonalNaive(m={season_length})"
-
-    def fit(self, y_train: pd.Series) -> "SeasonalNaive":
-        return self  # nothing to learn
-
-    def predict(self, history: pd.Series, horizon: int) -> np.ndarray:
-        m = self.season_length
-        if len(history) < m:
-            raise ValueError(f"SeasonalNaive needs at least {m} hours of history.")
-        last_season = history.to_numpy()[-m:]  # y[t-m+1] ... y[t]
-        # y[t + h - m*ceil(h/m)] is last_season[(h - 1) % m]
-        return np.array([last_season[(h - 1) % m] for h in range(1, horizon + 1)], dtype=float)
-
-    @staticmethod
-    def source_lag(h: int, season_length: int = config.SEASON_LENGTH) -> int:
-        """How many hours before the origin the forecast for origin + h is taken from."""
-        return season_length * math.ceil(h / season_length) - h

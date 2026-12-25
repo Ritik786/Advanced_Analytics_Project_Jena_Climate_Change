@@ -82,8 +82,14 @@ DAYS_PER_YEAR: float = 365.25
 
 # --- Evaluation --------------------------------------------------------------
 RESULTS_DIR: Path = REPORTS_DIR / "results"
+RESULTS_CSV: Path = REPORTS_DIR / "results.csv"  # shared results file (all models, periods)
 VAL_BACKTEST_CSV: Path = RESULTS_DIR / "backtest_val.csv"
 VAL_BACKTEST_REPORT: Path = REPORTS_DIR / "backtest_val.md"
+QUANTILES: tuple[float, float] = (0.1, 0.9)  # q10 and q90; nominal interval coverage 80 %
+# Leakage check (testing-and-quality spec): flag a model whose MAE at any horizon is
+# below this fraction of Naive's MAE at the same horizon.
+LEAKAGE_MAE_RATIO: float = 0.5
+LEAKAGE_REFERENCE_MODEL: str = "Naive"
 
 # --- Reproducibility ---------------------------------------------------------
 SEED: int = 42
