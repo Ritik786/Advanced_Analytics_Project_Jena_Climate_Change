@@ -17,7 +17,7 @@ from jena_forecast import config
 from jena_forecast.backtest import backtest
 from jena_forecast.data import IMPUTED_COLUMN
 from jena_forecast.features import TARGET_TIME_COLUMN, feature_columns, feature_table
-from jena_forecast.foundation import LightGBMDirect, RPT1Direct
+from jena_forecast.foundation import LightGBMDirect, RPT1Direct, predict_rows
 from jena_forecast.models import Forecast, Forecaster
 
 T = config.TARGET_COLUMN
@@ -28,7 +28,9 @@ NOTEBOOK = Path(__file__).resolve().parents[1] / "notebooks" / "rpt1_colab.ipynb
 
 
 class FakeRegressor:
-    """Records each in-context fit and query; predicts the context's mean target."""
+    """Records each in-context fit and query; predicts the context's mean target plus a
+    small amount per row (so rows differ). Like sap_rpt_oss, it squeezes the output
+    and concatenates it, which fails on a single row."""
 
     def __init__(self):
         self.fits = []
@@ -41,7 +43,8 @@ class FakeRegressor:
 
     def predict(self, X):
         self.queries.append(X.copy())
-        return np.full(len(X), self._mean)
+        out = (self._mean + 1e-3 * X.sum(axis=1)).to_numpy().reshape(-1, 1).squeeze()
+        return np.concatenate([out])  # zero-dimensional for one row -> ValueError, as in the library
 
 
 def frame(end=END):
@@ -128,7 +131,42 @@ def test_query_is_the_feature_row_of_the_origin(h):
     cols = model.feature_names_[h]
     expected = feature_table(df, h).loc[[origin], cols]
     assert list(query.columns) == cols and TARGET_TIME_COLUMN not in query.columns
-    np.testing.assert_allclose(query.to_numpy(), expected.to_numpy(), atol=1e-9)
+    assert len(query) == 2  # the origin row, padded with a copy
+    for i in range(2):
+        np.testing.assert_allclose(query.iloc[[i]].to_numpy(), expected.to_numpy(), atol=1e-9)
+
+
+# --- Single-row bug in sap_rpt_oss (found on the Colab GPU run) ---------------
+def test_fake_fails_on_one_row_like_the_library():
+    fake = FakeRegressor().fit(pd.DataFrame({"a": [1.0, 2.0]}), pd.Series([0.0, 1.0]))
+    with pytest.raises(ValueError, match="zero-dimensional"):
+        fake.predict(pd.DataFrame({"a": [1.0]}))
+
+
+def test_predict_never_calls_the_regressor_on_one_row():
+    model, df = fitted()
+    for k in range(3):
+        fc = predict_at(model, df, config.VAL_START + pd.Timedelta(days=2, hours=k))
+        assert not np.isnan(fc.median[[h - 1 for h in H]]).any()
+    assert all(len(q) >= 2 for q in model._regressor.queries)
+
+
+@pytest.mark.parametrize("n_rows, chunk", [(1, 256), (2, 256), (300, 256), (257, 256), (10, 3), (7, 2)])
+def test_batch_predictions_equal_row_by_row(n_rows, chunk):
+    rng = np.random.default_rng(config.SEED)
+    X = pd.DataFrame(rng.normal(size=(n_rows, 4)), columns=list("abcd"))
+    fake = FakeRegressor().fit(X, pd.Series(rng.normal(size=n_rows)))
+    batch = predict_rows(fake, X, chunk=chunk)
+    row_by_row = [fake.predict(pd.concat([X.iloc[[i]], X.iloc[[i]]]))[0] for i in range(n_rows)]
+    assert batch.shape == (n_rows,)
+    np.testing.assert_allclose(batch, row_by_row, rtol=0, atol=1e-12)
+    assert all(len(q) >= 2 for q in fake.queries)  # no chunk of one row
+    assert config.RPT_PREDICT_CHUNK == 256
+
+
+def test_predict_rows_refuses_a_chunk_below_two():
+    with pytest.raises(ValueError):
+        predict_rows(FakeRegressor(), pd.DataFrame({"a": [1.0]}), chunk=1)
 
 
 def test_forecast_uses_nothing_after_the_origin():

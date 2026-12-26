@@ -292,6 +292,27 @@ def load_rpt_regressor(context_size: int = config.RPT_CONTEXT_SIZE):
     return SAP_RPT_OSS_Regressor(max_context_size=context_size, bagging=1)
 
 
+def predict_rows(regressor, X: pd.DataFrame, chunk: int = config.RPT_PREDICT_CHUNK) -> np.ndarray:
+    """Predict every row of X, `chunk` rows per call, never calling predict on one row.
+
+    sap_rpt_oss squeezes a one-row prediction to a scalar and then fails to
+    concatenate it ("zero-dimensional arrays cannot be concatenated"). A one-row
+    chunk is therefore padded with a copy of that row and only the first prediction
+    is kept. Rows are predicted independently, so the result equals row-by-row
+    prediction.
+    """
+    if chunk < 2:
+        raise ValueError("chunk must be at least 2 rows.")
+    out = []
+    for i in range(0, len(X), chunk):
+        part = X.iloc[i : i + chunk]
+        n = len(part)
+        if n == 1:
+            part = pd.concat([part, part])
+        out.append(np.asarray(regressor.predict(part), dtype=float).reshape(-1)[:n])
+    return np.concatenate(out) if out else np.empty(0)
+
+
 class RPT1Direct(Forecaster):
     """SAP RPT-1-OSS as a direct forecaster, one prediction per horizon.
 
@@ -358,5 +379,5 @@ class RPT1Direct(Forecaster):
             if query.isna().any(axis=None):
                 raise ValueError("Missing feature values at the origin.")
             self._regressor.fit(context[cols], context[FEATURE_TARGET])
-            median[h - 1] = float(np.asarray(self._regressor.predict(query)).ravel()[0])
+            median[h - 1] = predict_rows(self._regressor, query)[0]  # padded: never one row
         return Forecast(median)

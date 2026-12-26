@@ -117,6 +117,7 @@ LGBM_VAL_CSV: Path = RESULTS_DIR / "lightgbm_val.csv"
 LGBM_VAL_REPORT: Path = REPORTS_DIR / "lightgbm_val.md"
 REPO_URL: str = "https://github.com/Ritik786/Advanced_Analytics_Project_Jena_Climate_Change.git"
 RPT_CONTEXT_SIZE: int = 2000  # most recent feature-table rows used as in-context examples
+RPT_PREDICT_CHUNK: int = 256  # rows per predict call; a one-row chunk is padded (library bug)
 RPT_RESULTS_CSV: Path = REPORTS_DIR / "results_rpt1.csv"  # written by the Colab run
 RPT_VAL_REPORT: Path = REPORTS_DIR / "rpt1_val.md"
 
