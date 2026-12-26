@@ -32,11 +32,17 @@ covariates (no future covariate values).
 
 ### Requirement: Context length
 The system SHALL make the Chronos-2 context length configurable and choose it on the 2015
-validation period from at least three options (e.g. 512, 2048, 8192 hours).
+validation period from at least three options (512, 2048, 8192 hours), separately for the
+univariate and the covariate variant, by the lowest 24-hour RMSE; ties go to the shorter context.
+On CPU the tuning run MAY use the evaluation spec's coarser origin step (168 h).
 
 #### Scenario: Tuned on validation only
 - **WHEN** the context length is chosen
 - **THEN** only 2015 results are used
+
+#### Scenario: Selection by 24-hour RMSE
+- **WHEN** the tuning results are compared
+- **THEN** the context length with the lowest RMSE at horizon 24 is chosen, and other horizons do not change the choice
 
 ### Requirement: SAP RPT-1-OSS regression
 The system SHALL forecast temperature with `SAP_RPT_OSS_Regressor` from `sap-rpt-1-oss`, using the

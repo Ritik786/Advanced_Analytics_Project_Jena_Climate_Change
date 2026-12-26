@@ -59,9 +59,15 @@ class Forecaster(ABC):
     predict(history, horizon)  -- history is the hourly target up to and including
                                   the forecast origin; returns a Forecast with
                                   `horizon` values for origin + 1 h ... origin + horizon h.
+
+    A model that lists data columns in `covariates` is called as
+    predict(history, horizon, past_covariates=...), where past_covariates holds those
+    columns over the same hours as `history` (up to and including the origin, never
+    later). Models with no covariates are called without that argument.
     """
 
     name: str = "Forecaster"
+    covariates: tuple[str, ...] = ()
 
     @abstractmethod
     def fit(self, y_train: pd.Series) -> "Forecaster":

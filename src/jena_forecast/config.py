@@ -90,6 +90,16 @@ QUANTILES: tuple[float, float] = (0.1, 0.9)  # q10 and q90; nominal interval cov
 # below this fraction of Naive's MAE at the same horizon.
 LEAKAGE_MAE_RATIO: float = 0.5
 LEAKAGE_REFERENCE_MODEL: str = "Naive"
+# Hours between forecast origins in expensive tuning runs (the default backtest uses 1).
+TUNING_ORIGIN_STEP: int = 168
+
+# --- Foundation models (foundation-models spec) ------------------------------
+CHRONOS_MODEL_ID: str = "amazon/chronos-2"
+CHRONOS_CONTEXT_LENGTHS: tuple[int, ...] = (512, 2048, 8192)  # hours, tuned on 2015
+CHRONOS_COVARIATES: tuple[str, ...] = tuple(FEATURE_COVARIATES.values())  # past-only
+CHRONOS_SELECTION_HORIZON: int = 24  # context length chosen by RMSE at this horizon
+CHRONOS_TUNING_CSV: Path = RESULTS_DIR / "chronos_tuning_val.csv"
+CHRONOS_TUNING_REPORT: Path = REPORTS_DIR / "chronos_tuning_val.md"
 
 # --- Reproducibility ---------------------------------------------------------
 SEED: int = 42

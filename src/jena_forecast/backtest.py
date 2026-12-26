@@ -4,7 +4,10 @@ Each model is fitted once on the training period. At every hourly origin t it ge
 the target up to and including t and forecasts t+1 ... t+max(horizons). For each
 horizon h, the scored targets are exactly the hours of the evaluation period, so
 origins start max(horizons) hours before the period. Imputed target hours are
-not scored.
+not scored. Expensive tuning runs may use a coarser `origin_step` (e.g. 168 h);
+then each horizon scores the period hours its origins reach, and the step is
+recorded with the results. Models that declare `covariates` also get those
+columns up to and including the origin.
 
 Metrics per model and horizon: RMSE, MAE, MASE (MAE divided by the in-sample MAE of
 the one-step seasonal naive forecast on the training period), coverage of the
@@ -46,18 +49,29 @@ def rolling_forecasts(
     start: pd.Timestamp,
     end: pd.Timestamp,
     horizons=config.HORIZONS,
+    origin_step: int = 1,
+    covariates: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
-    """Forecasts for every target hour in [start, end] at every horizon.
+    """Forecasts for the target hours in [start, end] at every horizon.
 
     `y` must be a regular hourly series covering the training period up to `end`;
-    the model is fitted on y up to config.TRAIN_END. Returns one row per
-    (horizon, target) with columns origin, target, horizon, forecast (the median),
-    q10, q90 (NaN for point-only models) and actual.
+    the model is fitted on y up to config.TRAIN_END. Origins run from
+    start - max(horizons) to end - 1 h every `origin_step` hours. `covariates`
+    (same index as y) is needed when the model declares covariates. Returns one row
+    per (horizon, target) with columns origin, target, horizon, forecast (the
+    median), q10, q90 (NaN for point-only models) and actual.
     """
     if y.index.max() > end:
         raise ValueError("y contains data after the evaluation period; truncate it first.")
     if (y.index.to_series().diff().dropna() != HOUR).any():
         raise ValueError("y must be a regular hourly series.")
+    if origin_step < 1:
+        raise ValueError("origin_step must be at least 1 hour.")
+    cov = None
+    if model.covariates:
+        if covariates is None or not covariates.index.equals(y.index):
+            raise ValueError(f"{model.name} needs covariates aligned with y.")
+        cov = covariates[list(model.covariates)]
 
     model.fit(y.loc[: config.TRAIN_END])
     max_h = max(horizons)
@@ -67,9 +81,12 @@ def rolling_forecasts(
     last = index.get_loc(end - HOUR)
 
     rows = []
-    for i in range(first, last + 1):
+    for i in range(first, last + 1, origin_step):
         origin = index[i]
-        fc = model.predict(y.iloc[: i + 1], max_h)  # history ends at the origin
+        if cov is None:
+            fc = model.predict(y.iloc[: i + 1], max_h)  # history ends at the origin
+        else:
+            fc = model.predict(y.iloc[: i + 1], max_h, past_covariates=cov.iloc[: i + 1])
         if not isinstance(fc, Forecast) or len(fc) != max_h:
             raise TypeError(f"{model.name}.predict must return a Forecast of length {max_h}.")
         for h in horizons:
@@ -110,6 +127,7 @@ def backtest(
     end: pd.Timestamp = config.VAL_END,
     horizons=config.HORIZONS,
     allow_test: bool = False,
+    origin_step: int = 1,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Run every model; return (metrics table, all scored forecasts)."""
     check_period(start, end, allow_test)
@@ -120,12 +138,18 @@ def backtest(
 
     all_forecasts = []
     for model in models:
-        fc = rolling_forecasts(model, y, start, end, horizons)
+        cov_cols = [c for c in model.covariates if c in data.columns]
+        if len(cov_cols) != len(model.covariates):
+            raise ValueError(f"{model.name}: covariates {model.covariates} not all in the data.")
+        cov = data[cov_cols] if cov_cols else None
+        fc = rolling_forecasts(model, y, start, end, horizons, origin_step, cov)
         fc = fc[~imputed.reindex(fc["target"]).to_numpy()]
         fc.insert(0, "model", model.name)
         all_forecasts.append(fc)
     forecasts = pd.concat(all_forecasts, ignore_index=True)
-    return score(forecasts, scale), forecasts
+    results = score(forecasts, scale)
+    results.insert(2, "origin_step", origin_step)
+    return results, forecasts
 
 
 def score(forecasts: pd.DataFrame, mase_scale: float) -> pd.DataFrame:
@@ -162,15 +186,15 @@ def flag_leakage(
     """Add a `flag` column: "check for leakage" for every row of a model whose MAE at
     any horizon is below `ratio` x the reference model's (Naive) MAE at that horizon.
 
-    Rows are compared within one evaluation period (period_start/period_end, if
-    present). A period without the reference model is marked "not checked".
+    Rows are compared within one evaluation period and origin step (period_start,
+    period_end, origin_step, where present). A period without the reference model is marked "not checked".
     """
     out = results.reset_index(drop=True)  # unique labels, e.g. after pd.concat
     out["flag"] = ""
-    keys = [c for c in ("period_start", "period_end") if c in out.columns]
-    groups = out.groupby(keys, sort=False).groups.values() if keys else [out.index]
-    for idx in groups:
-        part = out.loc[idx]
+    keys = [c for c in ("period_start", "period_end", "origin_step") if c in out.columns]
+    parts = [part for _, part in out.groupby(keys, sort=False)] if keys else [out]
+    for part in parts:
+        idx = part.index
         ref = part.loc[part["model"] == reference].set_index("horizon")["mae"]
         if ref.empty:
             out.loc[idx, "flag"] = f"not checked: no {reference}"
@@ -192,14 +216,14 @@ def flag_leakage(
 
 def results_markdown(results: pd.DataFrame, start: pd.Timestamp, end: pd.Timestamp) -> str:
     table = results.rename(
-        columns={"n_origins": "origins", "rmse": "RMSE (°C)", "mae": "MAE (°C)",
+        columns={"n_origins": "origins", "origin_step": "origin step (h)", "rmse": "RMSE (°C)", "mae": "MAE (°C)",
                  "mase": "MASE", "coverage": "q10-q90 coverage"}
     )
     return "\n".join(
         [
             "# Backtest results",
             "",
-            f"Evaluation period {start} to {end}. Rolling origin every hour; each model "
+            f"Evaluation period {start} to {end}. Rolling origin every `origin step` hours; each model "
             f"fitted once on data up to {config.TRAIN_END}; imputed target hours not scored.",
             "MASE = MAE / in-sample MAE of the one-step seasonal naive forecast (m = "
             f"{config.SEASON_LENGTH}) on the training period. Coverage = share of actuals inside "
@@ -214,7 +238,7 @@ def results_markdown(results: pd.DataFrame, start: pd.Timestamp, end: pd.Timesta
     )
 
 
-RESULT_KEYS = ["model", "horizon", "period_start", "period_end"]
+RESULT_KEYS = ["model", "horizon", "period_start", "period_end", "origin_step"]
 RESULT_COLUMNS = [*RESULT_KEYS, *METRIC_COLUMNS, "flag", "run_date"]
 
 
@@ -237,15 +261,19 @@ def append_results(
         period_end=str(end),
         run_date=run_date or pd.Timestamp.now().strftime("%Y-%m-%d"),
     )
+    if "origin_step" not in new.columns:
+        new = new.assign(origin_step=1)
     if path.exists():
         old = pd.read_csv(path, keep_default_na=False, na_values=[""])
+        if "origin_step" not in old.columns:  # files from before origin steps existed
+            old["origin_step"] = 1
         merged = pd.concat([old, new], ignore_index=True)
         merged = merged.drop_duplicates(subset=RESULT_KEYS, keep="last")
     else:
         merged = new
     merged = flag_leakage(merged.drop(columns="flag", errors="ignore"), warn=False)
     merged = merged.reindex(columns=RESULT_COLUMNS).reset_index(drop=True)
-    for col in ("horizon", "n_origins"):  # stay integers even after merging older layouts
+    for col in ("horizon", "origin_step", "n_origins"):  # stay integers even after merging older layouts
         merged[col] = merged[col].astype("Int64")
     path.parent.mkdir(parents=True, exist_ok=True)
     merged.to_csv(path, index=False)

@@ -21,6 +21,10 @@ a `median` (the point forecast) and optional `q10` and `q90` (`config.QUANTILES`
 - **WHEN** a `Forecast` has `q10` and `q90`
 - **THEN** they have the same length as the median and q10 ≤ median ≤ q90 for every hour; otherwise it is refused
 
+#### Scenario: Past covariates
+- **WHEN** a model lists data columns in `covariates`
+- **THEN** `predict` also receives `past_covariates`: those columns over exactly the history hours, ending at the origin; other models do not receive them
+
 #### Scenario: Point-only model
 - **WHEN** a model provides no quantiles (e.g. naive, seasonal naive)
 - **THEN** `q10` and `q90` are empty and its interval coverage is reported as missing
@@ -50,6 +54,16 @@ hours before the period begins.
 #### Scenario: Same target hours at every horizon
 - **WHEN** the validation period is backtested
 - **THEN** each horizon scores the same set of target hours, all inside the period
+
+### Requirement: Origin step for tuning runs
+The backtest SHALL take an `origin_step` (default 1 hour). Expensive tuning runs MAY use a coarser
+step (`config.TUNING_ORIGIN_STEP`, 168 h); each horizon then scores the period hours its origins
+reach. The step SHALL be stored with the results, and results with different steps SHALL NOT be
+compared with each other.
+
+#### Scenario: Coarse origin step
+- **WHEN** the backtest runs with `origin_step` = 168
+- **THEN** origins are 168 hours apart, every scored target lies in the period, and the results carry origin_step 168
 
 ### Requirement: Test year is protected
 The backtest SHALL refuse any evaluation period that overlaps the test period unless the caller
@@ -84,14 +98,14 @@ MASE SHALL divide the MAE by the in-sample MAE of the one-step seasonal naive fo
 
 ### Requirement: Shared results file
 Every backtest run SHALL add its results to `reports/results.csv` (`config.RESULTS_CSV`) with the
-columns model, horizon, period_start, period_end, n_origins, rmse, mae, mase, coverage, flag and
-run_date. A re-run of the same model, horizon and evaluation period SHALL replace its earlier row
-rather than add a duplicate. The `flag` column holds the leakage check of the testing-and-quality
+columns model, horizon, period_start, period_end, origin_step, n_origins, rmse, mae, mase,
+coverage, flag and run_date. A re-run of the same model, horizon, period and origin step SHALL
+replace its earlier row rather than add a duplicate. The `flag` column holds the leakage check of the testing-and-quality
 spec, recomputed for the whole file.
 
 #### Scenario: Re-running a backtest
 - **WHEN** the same model is backtested again on the same period
-- **THEN** results.csv has one row per model, horizon and period, holding the latest result
+- **THEN** results.csv has one row per model, horizon, period and origin step, holding the latest result
 
 #### Scenario: Older file layout
 - **WHEN** results.csv was written with other columns

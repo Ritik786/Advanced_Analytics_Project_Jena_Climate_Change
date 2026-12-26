@@ -304,3 +304,40 @@ def test_real_naive_is_never_flagged_against_itself():
     results, _ = backtest([Naive(), SeasonalNaive()], hourly_frame(), START, END)
     out = flag_leakage(results)
     assert (out["flag"] == "").all()
+
+
+# Coarser origin step for expensive tuning runs
+def test_origin_step_spaces_origins_and_keeps_targets_in_period():
+    spy = Spy()
+    fc = rolling_forecasts(spy, hourly_frame()[T], START, END, origin_step=168)
+    origins = pd.Series(sorted(set(spy.calls)))
+    assert (origins.diff().dropna() == pd.Timedelta(hours=168)).all()
+    assert origins.iloc[0] == START - max(H) * pd.Timedelta(hours=1)
+    assert fc["target"].between(START, END).all()
+    assert (fc["target"] > fc["origin"]).all()
+
+
+def test_origin_step_is_recorded_and_kept_apart_in_results(tmp_path):
+    results, _ = backtest([Naive()], hourly_frame(), START, END, origin_step=24)
+    assert (results["origin_step"] == 24).all()
+    path = tmp_path / "results.csv"
+    hourly_results, _ = backtest([Naive()], hourly_frame(), START, END)
+    append_results(hourly_results, path, START, END)
+    out = append_results(results, path, START, END)
+    assert sorted(out["origin_step"].unique()) == [1, 24]  # same model, both runs kept
+    assert len(out) == 2 * len(H)
+
+
+def test_old_results_file_gets_origin_step_one(tmp_path):
+    path = tmp_path / "results.csv"
+    _metrics("Naive", [1.0, 3.0]).assign(period_start=str(START), period_end=str(END),
+                                         run_date="x").to_csv(path, index=False)
+    out = append_results(_metrics("A", [1.0, 3.0]).assign(origin_step=168), path, START, END)
+    assert set(zip(out["model"], out["origin_step"])) == {("Naive", 1), ("A", 168)}
+    # Naive ran with another origin step, so A is not compared with it
+    assert out.loc[out["model"] == "A", "flag"].str.startswith("not checked").all()
+
+
+def test_bad_origin_step_is_refused():
+    with pytest.raises(ValueError):
+        rolling_forecasts(Spy(), hourly_frame()[T], START, END, origin_step=0)
