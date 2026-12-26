@@ -100,6 +100,16 @@ CHRONOS_COVARIATES: tuple[str, ...] = tuple(FEATURE_COVARIATES.values())  # past
 CHRONOS_SELECTION_HORIZON: int = 24  # context length chosen by RMSE at this horizon
 CHRONOS_TUNING_CSV: Path = RESULTS_DIR / "chronos_tuning_val.csv"
 CHRONOS_TUNING_REPORT: Path = REPORTS_DIR / "chronos_tuning_val.md"
+LGBM_PARAMS: dict = {  # LightGBM benchmark, one direct regressor per horizon
+    "objective": "regression",  # squared error; early stopping on validation RMSE
+    "learning_rate": 0.05,
+    "num_leaves": 31,
+    "min_child_samples": 20,
+    "n_estimators": 5000,  # upper bound; early stopping picks the number of trees
+}
+LGBM_EARLY_STOPPING_ROUNDS: int = 100
+LGBM_VAL_CSV: Path = RESULTS_DIR / "lightgbm_val.csv"
+LGBM_VAL_REPORT: Path = REPORTS_DIR / "lightgbm_val.md"
 
 # --- Reproducibility ---------------------------------------------------------
 SEED: int = 42

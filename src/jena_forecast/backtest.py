@@ -73,7 +73,10 @@ def rolling_forecasts(
             raise ValueError(f"{model.name} needs covariates aligned with y.")
         cov = covariates[list(model.covariates)]
 
-    model.fit(y.loc[: config.TRAIN_END])
+    if cov is None:
+        model.fit(y.loc[: config.TRAIN_END])
+    else:
+        model.fit(y.loc[: config.TRAIN_END], past_covariates=cov.loc[: config.TRAIN_END])
     max_h = max(horizons)
     values = y.to_numpy()
     index = y.index
@@ -92,6 +95,8 @@ def rolling_forecasts(
         for h in horizons:
             target = origin + h * HOUR
             if start <= target <= end:
+                if np.isnan(fc.median[h - 1]):
+                    raise ValueError(f"{model.name} gave no forecast for horizon {h}.")
                 q10 = fc.q10[h - 1] if fc.has_intervals else np.nan
                 q90 = fc.q90[h - 1] if fc.has_intervals else np.nan
                 rows.append((origin, target, h, fc.median[h - 1], q10, q90, values[i + h]))

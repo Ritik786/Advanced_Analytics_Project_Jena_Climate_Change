@@ -16,4 +16,9 @@ where = ["src"]
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
-addopts = "-ra"
+# The slow end-to-end tests are skipped by default; run them with `pytest -m slow`
+# (before submission). The default suite must finish in under two minutes.
+addopts = "-ra -m \"not slow\""
+markers = [
+    "slow: end-to-end tests (EDA figures, script runs, Chronos-2); run with `pytest -m slow`",
+]

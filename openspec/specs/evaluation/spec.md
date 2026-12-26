@@ -23,7 +23,11 @@ a `median` (the point forecast) and optional `q10` and `q90` (`config.QUANTILES`
 
 #### Scenario: Past covariates
 - **WHEN** a model lists data columns in `covariates`
-- **THEN** `predict` also receives `past_covariates`: those columns over exactly the history hours, ending at the origin; other models do not receive them
+- **THEN** `fit` and `predict` also receive `past_covariates`: those columns over exactly the training / history hours, never later; other models do not receive them
+
+#### Scenario: Direct model with a few horizons
+- **WHEN** a model forecasts only some hours (e.g. one direct model per horizon in `HORIZONS`)
+- **THEN** the other hours of its median are NaN, and the backtest refuses a NaN at a horizon it scores
 
 #### Scenario: Point-only model
 - **WHEN** a model provides no quantiles (e.g. naive, seasonal naive)

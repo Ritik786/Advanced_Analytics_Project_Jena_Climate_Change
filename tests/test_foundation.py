@@ -1,12 +1,11 @@
 """Tests for jena_forecast.foundation (spec: foundation-models, Chronos-2 part).
 
 The model is replaced by a fake pipeline, so these tests run offline and fast. The
-check with the real amazon/chronos-2 weights runs only with JENA_SLOW_TESTS=1.
+check with the real amazon/chronos-2 weights is marked slow (`pytest -m slow`).
 """
 
 import importlib.util
 import logging
-import os
 from pathlib import Path
 
 import numpy as np
@@ -38,14 +37,12 @@ class FakePipeline:
         self.levels = None
 
     def predict_quantiles(self, inputs, prediction_length, quantile_levels):
-        import torch
-
         self.inputs.extend(inputs)
         self.levels = list(quantile_levels)
         last = float(inputs[0]["target"][-1])
         d = -self.spread if self.crossed else self.spread
         q = np.stack([np.full(prediction_length, last + k * d) for k in (-1, 0, 1)], axis=-1)
-        q = torch.tensor(q[None], dtype=torch.float32)  # (1 target, horizon, 3)
+        q = q[None].astype(np.float32)  # (1 target, horizon, 3), like the real output
         return [q], [q[..., 1]]
 
 
@@ -220,6 +217,7 @@ def test_tuning_run_cannot_touch_the_test_year():
 
 
 # --- Requirement: Device handling --------------------------------------------
+@pytest.mark.slow  # imports torch
 def test_cpu_fallback_is_logged(monkeypatch, caplog):
     import torch
 
@@ -229,6 +227,7 @@ def test_cpu_fallback_is_logged(monkeypatch, caplog):
     assert "CPU" in caplog.text
 
 
+@pytest.mark.slow
 def test_pipeline_is_loaded_once_and_shared(monkeypatch):
     import chronos
 
@@ -271,11 +270,18 @@ def test_run_chronos_tuning_script(tmp_path, monkeypatch):
 
 
 # --- Real model (opt-in) -----------------------------------------------------
-@pytest.mark.skipif(os.environ.get("JENA_SLOW_TESTS") != "1",
-                    reason="Loads amazon/chronos-2; set JENA_SLOW_TESTS=1 to run.")
+@pytest.mark.slow  # loads the real amazon/chronos-2 weights
 def test_real_chronos2_forecast_is_ordered_and_plausible():
     y = frame()[T]
     out = Chronos2(512).fit(y).predict(y, 24)
     assert (out.q10 <= out.median).all() and (out.median <= out.q90).all()
     assert np.abs(out.median - y.iloc[-24:].mean()).max() < 15
 
+
+@pytest.mark.slow  # imports torch
+def test_fit_sets_the_torch_seed():
+    import torch
+
+    torch.manual_seed(0)
+    Chronos2(48, pipeline=FakePipeline()).fit(frame()[T])
+    assert torch.initial_seed() == config.SEED

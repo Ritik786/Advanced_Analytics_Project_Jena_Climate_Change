@@ -197,6 +197,7 @@ def test_seasonal_naive_mae_matches_direct_computation():
         assert mae[h] == pytest.approx(direct)
 
 
+@pytest.mark.slow
 def test_run_backtest_script(tmp_path, monkeypatch):
     data = tmp_path / "hourly.parquet"
     hourly_frame().to_parquet(data)

@@ -9,12 +9,23 @@ Make the results reproducible and catch errors from AI-generated code early.
 
 ### Requirement: Tests for every capability
 The system SHALL have pytest tests for every requirement in every spec, using small synthetic
-data where possible so the test suite runs in under two minutes without the real dataset or GPU.
+data where possible, without the real dataset or GPU. The default suite (`pytest`) SHALL run in
+under two minutes. Slow end-to-end tests (figure generation, script runs, loading Chronos-2) SHALL
+carry the `slow` marker: they are skipped by default and run with `pytest -m slow` before
+submission.
 
 #### Scenario: Suite runs offline
 - **WHEN** `pytest` is run on a fresh clone without data
 - **THEN** all tests that do not need the real data pass, and data-dependent tests are skipped
   with a clear message
+
+#### Scenario: Default suite is fast
+- **WHEN** `pytest` is run without options
+- **THEN** tests marked `slow` are skipped and the run finishes in under two minutes
+
+#### Scenario: Slow suite before submission
+- **WHEN** `pytest -m slow` is run before submission
+- **THEN** only the slow tests run, and they pass
 
 ### Requirement: Fixed seeds
 The system SHALL set the seed from `config.SEED` for numpy, Python `random`, PyTorch and LightGBM.

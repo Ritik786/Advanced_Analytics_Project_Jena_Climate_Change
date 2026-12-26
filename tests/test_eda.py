@@ -117,6 +117,7 @@ def test_require_training_refuses_non_train_split_labels():
 
 
 # --- Requirement: Overview plots ---------------------------------------------
+@pytest.mark.slow
 def test_overview_figures_exist(tmp_path, data, stats):
     paths = make_figures(data, stats, tmp_path)
     names = [p.name for p in paths]
@@ -127,6 +128,7 @@ def test_overview_figures_exist(tmp_path, data, stats):
         assert img.shape[0] > 100 and img.shape[1] > 100  # a real PNG, not an empty file
 
 
+@pytest.mark.slow
 def test_figures_have_axis_labels_with_units(monkeypatch, tmp_path, data, stats):
     labels = []
     original = eda._style
@@ -317,6 +319,7 @@ def _load_run_eda():
     return module
 
 
+@pytest.mark.slow
 def test_run_eda_script_writes_figures_summary_and_table(tmp_path, monkeypatch):
     data_path = tmp_path / "hourly.parquet"
     synthetic(years=(2014, 2015)).assign(

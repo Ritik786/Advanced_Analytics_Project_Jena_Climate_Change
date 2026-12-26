@@ -55,11 +55,17 @@ of the most recent training rows (size configurable, default 2,000) so it fits i
 
 ### Requirement: LightGBM benchmark
 The system SHALL train LightGBM regressors on the same feature tables as RPT-1 (one per horizon),
-with early stopping on 2015 and a fixed seed.
+with early stopping on 2015 and a fixed seed. Training rows SHALL have their target inside the
+training period and not imputed; the early-stopping rows SHALL have their target in 2015, and
+data from the test year SHALL be refused.
 
 #### Scenario: Same features as RPT-1
 - **WHEN** LightGBM and RPT-1 are trained for a horizon
 - **THEN** they use exactly the same feature columns
+
+#### Scenario: Forecast at an origin
+- **WHEN** LightGBM forecasts from an origin in the backtest
+- **THEN** its features are computed from data up to the origin only and equal that origin's row of the feature table
 
 ### Requirement: Device handling
 The system SHALL use a GPU when available and fall back to CPU, and log which device was used.

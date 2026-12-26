@@ -123,3 +123,51 @@ def feature_table(df: pd.DataFrame, horizon: int) -> pd.DataFrame:
 def training_table(hourly: pd.DataFrame, horizon: int) -> pd.DataFrame:
     """Feature table built from the training period only (up to config.TRAIN_END)."""
     return feature_table(hourly.loc[: config.TRAIN_END], horizon)
+
+
+def feature_columns(table: pd.DataFrame) -> list[str]:
+    """The model input columns of a feature table (everything but target and target time).
+
+    LightGBM and RPT-1 both take their columns from here, so they use the same features.
+    """
+    return [c for c in table.columns if c not in (TARGET_COLUMN, TARGET_TIME_COLUMN)]
+
+
+def history_hours_needed(
+    lags=config.FEATURE_TARGET_LAGS,
+    windows=config.FEATURE_ROLLING_WINDOWS,
+    covariate_lags=config.FEATURE_COVARIATE_LAGS,
+) -> int:
+    """Hours of history (including the origin) needed to compute every feature at t."""
+    # lag k needs t - k; a rolling window w needs t - w ... t - 1; plus the origin itself
+    return max(max(lags), max(windows), max(covariate_lags)) + 1
+
+
+def origin_features(df: pd.DataFrame, horizon: int) -> pd.DataFrame:
+    """The feature row of the last timestamp in `df` (the origin), from its recent history only.
+
+    Same values as build_features(df, horizon).iloc[[-1]] (tested), computed directly
+    from the last history_hours_needed() values, because the backtest calls this at
+    every origin. NaN where the history is too short.
+    """
+    recent = df.iloc[-history_hours_needed():]
+    _check_regular(recent)
+    y = recent[config.TARGET_COLUMN].to_numpy(dtype=float)
+    n = len(y)
+
+    def back(values: np.ndarray, k: int) -> float:  # value k hours before the origin
+        return float(values[n - 1 - k]) if k < n else np.nan
+
+    row: dict[str, float] = {f"T_lag_{k}": back(y, k) for k in config.FEATURE_TARGET_LAGS}
+    for w in config.FEATURE_ROLLING_WINDOWS:
+        window = y[n - 1 - w : n - 1] if w < n else np.array([])  # t - w ... t - 1
+        full = len(window) == w and not np.isnan(window).any()
+        row[f"T_roll_mean_{w}"] = float(window.mean()) if full else np.nan
+        row[f"T_roll_std_{w}"] = float(window.std(ddof=1)) if full else np.nan
+    origin = recent.index[[-1]]
+    row.update(calendar_features(origin, horizon).iloc[0].to_dict())
+    for short, col in config.FEATURE_COVARIATES.items():
+        values = recent[col].to_numpy(dtype=float)
+        for k in config.FEATURE_COVARIATE_LAGS:
+            row[f"{short}_lag_{k}"] = back(values, k)
+    return pd.DataFrame([row], index=origin)

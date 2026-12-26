@@ -1,5 +1,7 @@
 """Foundation models (spec: openspec/specs/foundation-models/spec.md).
 
+Also the LightGBM benchmark of that spec (see LightGBMDirect at the end).
+
 Chronos-2 (`amazon/chronos-2`, via `Chronos2Pipeline` from chronos-forecasting),
 zero-shot: nothing is learned from the training data; at each origin the model
 gets the last `context_length` hours up to and including the origin. With
@@ -14,11 +16,21 @@ are sorted per hour (monotone rearrangement), so q10 <= median <= q90 always.
 from __future__ import annotations
 
 import logging
+import sys
 
 import numpy as np
 import pandas as pd
 
 from jena_forecast import config
+from jena_forecast.data import IMPUTED_COLUMN
+from jena_forecast.features import (
+    TARGET_COLUMN as FEATURE_TARGET,
+    TARGET_TIME_COLUMN,
+    feature_columns,
+    feature_table,
+    history_hours_needed,
+    origin_features,
+)
 from jena_forecast.models import Forecast, Forecaster
 
 log = logging.getLogger(__name__)
@@ -71,13 +83,13 @@ class Chronos2(Forecaster):
         self.name = f"Chronos2{'+cov' if use_covariates else ''}(ctx={context_length})"
         self._pipeline = pipeline
 
-    def fit(self, y_train: pd.Series) -> "Chronos2":
+    def fit(self, y_train: pd.Series, past_covariates: pd.DataFrame | None = None) -> "Chronos2":
         """Zero-shot: only loads the model and sets the seed; y_train is not used."""
-        import torch
-
-        torch.manual_seed(config.SEED)
         if self._pipeline is None:
             self._pipeline = load_pipeline()
+        torch = sys.modules.get("torch")  # loaded with any real pipeline; fakes don't need it
+        if torch is not None:
+            torch.manual_seed(config.SEED)
         return self
 
     def context(self, history: pd.Series, past_covariates: pd.DataFrame | None = None) -> dict:
@@ -139,3 +151,100 @@ def choose_context(results: pd.DataFrame, horizon: int = config.CHRONOS_SELECTIO
     overall = rows["model"].iloc[0]
     return table, overall
 
+
+# --- LightGBM benchmark ------------------------------------------------------
+HOUR = pd.Timedelta(hours=1)
+
+
+class LightGBMDirect(Forecaster):
+    """One LightGBM regressor per horizon on the feature-engineering tables (direct
+    forecasting), with early stopping on the validation period and a fixed seed.
+
+    The model declares the feature covariates (humidity, pressure, wind) and the
+    `imputed` flag as covariates, so the backtest hands them over up to the
+    training end (fit) or the origin (predict). The flag is only used to drop
+    imputed targets from the training table; it is not a feature.
+
+    `early_stopping_data` is the hourly frame of the early-stopping period (2015).
+    It must start right after the training data and must not reach the test year.
+    The point forecast is the regressor's prediction; there are no quantiles. Hours
+    other than `horizons` are NaN (not forecast).
+    """
+
+    name = "LightGBM"
+
+    def __init__(
+        self,
+        early_stopping_data: pd.DataFrame,
+        horizons=config.HORIZONS,
+        params: dict | None = None,
+    ):
+        if early_stopping_data.index.max() >= config.TEST_START:
+            raise ValueError("Early-stopping data must not reach the test period.")
+        self.covariates = (*config.FEATURE_COVARIATES.values(), IMPUTED_COLUMN)
+        self.early_stopping_data = early_stopping_data
+        self.horizons = tuple(horizons)
+        self.params = dict(config.LGBM_PARAMS if params is None else params)
+        self.models: dict[int, object] = {}
+        self.feature_names_: dict[int, list[str]] = {}
+        self.best_iteration_: dict[int, int] = {}
+
+    def _frame(self, y: pd.Series, covariates: pd.DataFrame | None) -> pd.DataFrame:
+        if covariates is None:
+            raise ValueError(f"{self.name} needs past_covariates.")
+        if not covariates.index.equals(y.index):
+            raise ValueError("past_covariates must cover exactly the same hours as the target.")
+        return pd.concat([y.rename(config.TARGET_COLUMN), covariates[list(self.covariates)]], axis=1)
+
+    def fit(self, y_train: pd.Series, past_covariates: pd.DataFrame | None = None) -> "LightGBMDirect":
+        import lightgbm as lgb
+
+        train = self._frame(y_train, past_covariates)
+        stop = self.early_stopping_data[[config.TARGET_COLUMN, *self.covariates]]
+        if stop.index.min() != train.index.max() + HOUR:
+            raise ValueError("Early-stopping data must start right after the training data.")
+        both = pd.concat([train, stop])
+
+        for h in self.horizons:
+            train_table = feature_table(train, h)  # targets inside the training period only
+            val_table = feature_table(both, h)
+            val_table = val_table[val_table[TARGET_TIME_COLUMN] >= stop.index.min()]
+            cols = feature_columns(train_table)
+            model = lgb.LGBMRegressor(
+                **self.params,
+                random_state=config.SEED,
+                deterministic=True,
+                force_row_wise=True,
+                verbose=-1,
+            )
+            model.fit(
+                train_table[cols], train_table[FEATURE_TARGET],
+                eval_X=val_table[cols],
+                eval_y=val_table[FEATURE_TARGET],
+                callbacks=[lgb.early_stopping(config.LGBM_EARLY_STOPPING_ROUNDS, verbose=False)],
+            )
+            self.models[h] = model
+            self.feature_names_[h] = cols
+            self.best_iteration_[h] = int(model.best_iteration_)
+        return self
+
+    def predict(
+        self, history: pd.Series, horizon: int, past_covariates: pd.DataFrame | None = None
+    ) -> Forecast:
+        if not self.models:
+            raise RuntimeError(f"{self.name} must be fitted first.")
+        if len(history) < history_hours_needed():
+            raise ValueError(f"{self.name} needs {history_hours_needed()} hours of history.")
+        frame = self._frame(history, past_covariates)
+        median = np.full(horizon, np.nan)
+        for h in self.horizons:
+            if h > horizon:
+                continue
+            x = origin_features(frame, h)[self.feature_names_[h]]
+            if x.isna().any(axis=None):
+                raise ValueError("Missing feature values at the origin.")
+            # booster on a numpy row (columns already in training order): same trees as
+            # LGBMRegressor.predict, without its per-call pandas checks
+            booster = self.models[h].booster_
+            median[h - 1] = float(booster.predict(x.to_numpy(), num_iteration=self.best_iteration_[h])[0])
+        return Forecast(median)
