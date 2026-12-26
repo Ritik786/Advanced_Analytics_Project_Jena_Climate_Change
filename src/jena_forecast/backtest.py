@@ -283,3 +283,43 @@ def append_results(
     path.parent.mkdir(parents=True, exist_ok=True)
     merged.to_csv(path, index=False)
     return merged
+
+
+def future_perturbation_audit(
+    make_models,
+    hourly: pd.DataFrame,
+    start: pd.Timestamp,
+    end: pd.Timestamp,
+    cut: pd.Timestamp,
+    origin_step: int = 1,
+    shift: float = 25.0,
+    tolerance: float = 1e-9,
+) -> pd.DataFrame:
+    """Leakage audit: forecasts made at origins <= `cut` must not change when every
+    value after `cut` is altered.
+
+    `make_models(data)` builds fresh models from the data they would normally get
+    (so data handed over at construction, e.g. early-stopping frames, is altered
+    too). All numeric columns except the imputed flag are shifted by `shift` after
+    `cut`. Returns, per model, the number of compared forecasts, the largest
+    absolute change and whether the model passed.
+    """
+    if not start <= cut < end:
+        raise ValueError("cut must lie inside the evaluation period.")
+    altered = hourly.copy()
+    cols = [c for c in altered.select_dtypes("number").columns if c != IMPUTED_COLUMN]
+    altered.loc[altered.index > cut, cols] += shift
+
+    _, a = backtest(make_models(hourly), hourly, start, end, origin_step=origin_step)
+    _, b = backtest(make_models(altered), altered, start, end, origin_step=origin_step)
+    keys = ["model", "origin", "horizon"]
+    both = a[keys + ["forecast"]].merge(b[keys + ["forecast"]], on=keys, suffixes=("", "_altered"))
+    both = both[both["origin"] <= cut]
+    both["change"] = (both["forecast"] - both["forecast_altered"]).abs()
+    out = (
+        both.groupby("model", sort=False)
+        .agg(n_compared=("change", "size"), max_change=("change", "max"))
+        .reset_index()
+    )
+    out["passed"] = out["max_change"] <= tolerance
+    return out

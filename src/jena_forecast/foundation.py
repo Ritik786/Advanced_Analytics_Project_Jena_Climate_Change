@@ -1,6 +1,6 @@
 """Foundation models (spec: openspec/specs/foundation-models/spec.md).
 
-Also the LightGBM benchmark of that spec (see LightGBMDirect at the end).
+Also SAP RPT-1-OSS (RPT1Direct) and the LightGBM benchmark of that spec.
 
 Chronos-2 (`amazon/chronos-2`, via `Chronos2Pipeline` from chronos-forecasting),
 zero-shot: nothing is learned from the training data; at each origin the model
@@ -152,8 +152,17 @@ def choose_context(results: pd.DataFrame, horizon: int = config.CHRONOS_SELECTIO
     return table, overall
 
 
-# --- LightGBM benchmark ------------------------------------------------------
+# --- Tabular models (LightGBM, RPT-1) ----------------------------------------
 HOUR = pd.Timedelta(hours=1)
+
+
+def target_frame(model: Forecaster, y: pd.Series, covariates: pd.DataFrame | None) -> pd.DataFrame:
+    """Target plus the model's covariates as one hourly frame (for the feature tables)."""
+    if covariates is None:
+        raise ValueError(f"{model.name} needs past_covariates.")
+    if not covariates.index.equals(y.index):
+        raise ValueError("past_covariates must cover exactly the same hours as the target.")
+    return pd.concat([y.rename(config.TARGET_COLUMN), covariates[list(model.covariates)]], axis=1)
 
 
 class LightGBMDirect(Forecaster):
@@ -190,11 +199,7 @@ class LightGBMDirect(Forecaster):
         self.best_iteration_: dict[int, int] = {}
 
     def _frame(self, y: pd.Series, covariates: pd.DataFrame | None) -> pd.DataFrame:
-        if covariates is None:
-            raise ValueError(f"{self.name} needs past_covariates.")
-        if not covariates.index.equals(y.index):
-            raise ValueError("past_covariates must cover exactly the same hours as the target.")
-        return pd.concat([y.rename(config.TARGET_COLUMN), covariates[list(self.covariates)]], axis=1)
+        return target_frame(self, y, covariates)
 
     def fit(self, y_train: pd.Series, past_covariates: pd.DataFrame | None = None) -> "LightGBMDirect":
         import lightgbm as lgb
@@ -247,4 +252,84 @@ class LightGBMDirect(Forecaster):
             # LGBMRegressor.predict, without its per-call pandas checks
             booster = self.models[h].booster_
             median[h - 1] = float(booster.predict(x.to_numpy(), num_iteration=self.best_iteration_[h])[0])
+        return Forecast(median)
+
+
+# --- SAP RPT-1-OSS -----------------------------------------------------------
+def load_rpt_regressor(context_size: int = config.RPT_CONTEXT_SIZE):
+    """SAP_RPT_OSS_Regressor; downloads the gated checkpoint from Hugging Face
+    (needs a logged-in token with access to SAP/sap-rpt-1-oss)."""
+    select_device()  # the regressor picks the GPU itself; this logs which one is used
+    from sap_rpt_oss import SAP_RPT_OSS_Regressor
+
+    return SAP_RPT_OSS_Regressor(max_context_size=context_size, bagging=1)
+
+
+class RPT1Direct(Forecaster):
+    """SAP RPT-1-OSS as a direct forecaster, one prediction per horizon.
+
+    In-context learning: at each origin t and horizon h, the context is the
+    `context_size` most recent rows of the feature table for h whose target time is
+    at or before t (built from the history up to t only; imputed targets dropped),
+    and the query is the feature row of t. Features are the same columns as
+    LightGBM (features.feature_columns). Point forecasts only; hours other than
+    `horizons` are NaN.
+    """
+
+    name = "RPT-1"
+
+    def __init__(
+        self,
+        context_size: int = config.RPT_CONTEXT_SIZE,
+        horizons=config.HORIZONS,
+        regressor=None,
+    ):
+        if context_size < 1:
+            raise ValueError("context_size must be positive.")
+        self.context_size = context_size
+        self.horizons = tuple(horizons)
+        self.covariates = (*config.FEATURE_COVARIATES.values(), IMPUTED_COLUMN)
+        self._regressor = regressor
+        self.feature_names_: dict[int, list[str]] = {}
+
+    def fit(self, y_train: pd.Series, past_covariates: pd.DataFrame | None = None) -> "RPT1Direct":
+        """No training: loads the model, sets the seed and records the feature columns."""
+        if self._regressor is None:
+            self._regressor = load_rpt_regressor(self.context_size)
+        torch = sys.modules.get("torch")
+        if torch is not None:
+            torch.manual_seed(config.SEED)
+        frame = target_frame(self, y_train, past_covariates)
+        for h in self.horizons:
+            sample = frame.iloc[-(history_hours_needed() + h + 48):]
+            self.feature_names_[h] = feature_columns(feature_table(sample, h))
+        return self
+
+    def context_table(self, frame: pd.DataFrame, h: int) -> pd.DataFrame:
+        """The in-context rows at origin frame.index[-1]: target time <= origin."""
+        # enough recent hours for context_size rows, plus warm-up, the horizon and slack
+        # for rows dropped because their target was imputed
+        hours = self.context_size + history_hours_needed() + h + self.context_size // 2
+        table = feature_table(frame.iloc[-hours:], h)  # targets must lie inside `frame`
+        return table.iloc[-self.context_size:]
+
+    def predict(
+        self, history: pd.Series, horizon: int, past_covariates: pd.DataFrame | None = None
+    ) -> Forecast:
+        if not self.feature_names_:
+            raise RuntimeError(f"{self.name} must be fitted first.")
+        frame = target_frame(self, history, past_covariates)
+        median = np.full(horizon, np.nan)
+        for h in self.horizons:
+            if h > horizon:
+                continue
+            cols = self.feature_names_[h]
+            context = self.context_table(frame, h)
+            if context.empty:
+                raise ValueError("No context rows before the origin.")
+            query = origin_features(frame, h)[cols]
+            if query.isna().any(axis=None):
+                raise ValueError("Missing feature values at the origin.")
+            self._regressor.fit(context[cols], context[FEATURE_TARGET])
+            median[h - 1] = float(np.asarray(self._regressor.predict(query)).ravel()[0])
         return Forecast(median)

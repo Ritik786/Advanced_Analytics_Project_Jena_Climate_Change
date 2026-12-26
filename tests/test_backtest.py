@@ -1,6 +1,7 @@
 """Tests for the rolling-origin backtest (spec: evaluation)."""
 
 import importlib.util
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -342,3 +343,61 @@ def test_old_results_file_gets_origin_step_one(tmp_path):
 def test_bad_origin_step_is_refused():
     with pytest.raises(ValueError):
         rolling_forecasts(Spy(), hourly_frame()[T], START, END, origin_step=0)
+
+
+# Leakage audit on real-sized pipelines: altering the future must not move past forecasts
+class Peeker(Forecaster):
+    """Deliberately leaky: reads the target 24 h after the origin from a frame it was given."""
+
+    name = "Peeker"
+
+    def __init__(self, data):
+        self.y = data[T]
+
+    def fit(self, y_train):
+        return self
+
+    def predict(self, history, horizon):
+        later = self.y.loc[history.index[-1]:].iloc[1:25]
+        return Forecast(np.full(horizon, float(later.mean()) if len(later) else 0.0))
+
+
+def test_future_perturbation_audit_catches_a_leaky_model():
+    from jena_forecast.backtest import future_perturbation_audit
+
+    df = hourly_frame()
+    cut = START + pd.Timedelta(days=5)
+    out = future_perturbation_audit(lambda d: [Naive(), SeasonalNaive(), Peeker(d)],
+                                    df, START, END, cut).set_index("model")
+    assert out.loc["Naive", "passed"] and out.loc["SeasonalNaive(m=24)", "passed"]
+    assert not out.loc["Peeker", "passed"]
+    assert out.loc["Peeker", "max_change"] > 1
+    assert (out["n_compared"] > 0).all()
+
+
+def test_future_perturbation_audit_needs_cut_inside_period():
+    from jena_forecast.backtest import future_perturbation_audit
+
+    with pytest.raises(ValueError):
+        future_perturbation_audit(lambda d: [Naive()], hourly_frame(), START, END, END)
+
+
+@pytest.mark.slow  # fits the exponential smoothing models and LightGBM twice
+def test_leakage_audit_script(tmp_path, monkeypatch):
+    data = tmp_path / "hourly.parquet"
+    df = hourly_frame(end=config.VAL_START + pd.Timedelta(days=30) - pd.Timedelta(hours=1))
+    rng = np.random.default_rng(1)
+    for c in config.FEATURE_COVARIATES.values():
+        df[c] = rng.normal(50, 5, len(df))
+    df.to_parquet(data)
+    monkeypatch.setattr(config, "HOURLY_DATA_PATH", data)
+    monkeypatch.setattr(config, "LGBM_PARAMS", {"objective": "regression", "n_estimators": 50})
+    path = Path(__file__).resolve().parents[1] / "scripts" / "leakage_audit.py"
+    spec = importlib.util.spec_from_file_location("leakage_audit", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(module, "REPORT", tmp_path / "audit.md")
+    monkeypatch.setattr(sys, "argv", ["leakage_audit.py", "--no-chronos"])
+    assert module.main() == 0
+    text = (tmp_path / "audit.md").read_text(encoding="utf-8")
+    assert "| Naive " in text and "LightGBM" in text

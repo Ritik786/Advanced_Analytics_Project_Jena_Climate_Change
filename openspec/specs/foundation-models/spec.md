@@ -47,11 +47,25 @@ On CPU the tuning run MAY use the evaluation spec's coarser origin step (168 h).
 ### Requirement: SAP RPT-1-OSS regression
 The system SHALL forecast temperature with `SAP_RPT_OSS_Regressor` from `sap-rpt-1-oss`, using the
 feature tables from the feature-engineering spec (one model per horizon). The context is a sample
-of the most recent training rows (size configurable, default 2,000) so it fits in GPU memory.
+of the most recent training rows (size configurable, default 2,000) so it fits in GPU memory:
+at each origin, the `config.RPT_CONTEXT_SIZE` most recent feature-table rows whose target is known
+at the origin and not imputed. RPT-1 gives point forecasts only.
 
 #### Scenario: Context uses past rows only
 - **WHEN** RPT-1 predicts at an origin
 - **THEN** every context row has a target timestamp at or before the origin
+
+#### Scenario: Same features as LightGBM
+- **WHEN** RPT-1 predicts for a horizon
+- **THEN** the context and query rows have exactly the LightGBM feature columns, and the query is the origin's row of the feature table
+
+#### Scenario: Validation run on a GPU
+- **WHEN** RPT-1 is backtested on 2015
+- **THEN** it runs in `notebooks/rpt1_colab.ipynb` on a GPU with the 168-hour tuning origin step and writes `reports/results_rpt1.csv`
+
+#### Scenario: No secrets in the notebook
+- **WHEN** the Colab notebook needs a GitHub or Hugging Face token
+- **THEN** it reads it from a Colab secret or asks for it at runtime; no token is stored in the notebook
 
 ### Requirement: LightGBM benchmark
 The system SHALL train LightGBM regressors on the same feature tables as RPT-1 (one per horizon),

@@ -1,0 +1,227 @@
+"""Tests for SAP RPT-1-OSS (spec: foundation-models, "SAP RPT-1-OSS regression").
+
+The regressor is replaced by a fake, so these run offline without the gated
+checkpoint. The real model runs in notebooks/rpt1_colab.ipynb on a GPU.
+"""
+
+import importlib.util
+import json
+import re
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from jena_forecast import config
+from jena_forecast.backtest import backtest
+from jena_forecast.data import IMPUTED_COLUMN
+from jena_forecast.features import TARGET_TIME_COLUMN, feature_columns, feature_table
+from jena_forecast.foundation import LightGBMDirect, RPT1Direct
+from jena_forecast.models import Forecast, Forecaster
+
+T = config.TARGET_COLUMN
+COV = list(config.FEATURE_COVARIATES.values())
+H = config.HORIZONS
+END = config.VAL_START + pd.Timedelta(days=14) - pd.Timedelta(hours=1)
+NOTEBOOK = Path(__file__).resolve().parents[1] / "notebooks" / "rpt1_colab.ipynb"
+
+
+class FakeRegressor:
+    """Records each in-context fit and query; predicts the context's mean target."""
+
+    def __init__(self):
+        self.fits = []
+        self.queries = []
+
+    def fit(self, X, y):
+        self.fits.append((X.copy(), y.copy()))
+        self._mean = float(y.mean())
+        return self
+
+    def predict(self, X):
+        self.queries.append(X.copy())
+        return np.full(len(X), self._mean)
+
+
+def frame(end=END):
+    idx = pd.date_range(config.TRAIN_END - pd.Timedelta(days=40) + pd.Timedelta(hours=1), end,
+                        freq="h")
+    rng = np.random.default_rng(config.SEED)
+    n = len(idx)
+    return pd.DataFrame({T: 8 + 5 * np.sin(2 * np.pi * idx.hour / 24) + rng.normal(0, 0.5, n),
+                         COV[0]: 70 + rng.normal(0, 5, n), COV[1]: 1000 + rng.normal(0, 5, n),
+                         COV[2]: np.abs(rng.normal(2, 1, n)), IMPUTED_COLUMN: False}, index=idx)
+
+
+def fitted(context_size=200, df=None):
+    df = frame() if df is None else df
+    model = RPT1Direct(context_size=context_size, regressor=FakeRegressor())
+    train = df.loc[: config.TRAIN_END]
+    return model.fit(train[T], train[list(model.covariates)]), df
+
+
+def predict_at(model, df, origin, horizon=max(H)):
+    hist = df.loc[:origin]
+    return model.predict(hist[T], horizon, hist[list(model.covariates)])
+
+
+# --- Requirement: SAP RPT-1-OSS regression -----------------------------------
+def test_rpt1_implements_the_interface():
+    model = RPT1Direct(regressor=FakeRegressor())
+    assert isinstance(model, Forecaster)
+    assert model.context_size == config.RPT_CONTEXT_SIZE == 2000  # default from the spec
+
+
+def test_one_prediction_per_horizon():
+    model, df = fitted()
+    fc = predict_at(model, df, config.VAL_START + pd.Timedelta(days=2))
+    assert isinstance(fc, Forecast) and not fc.has_intervals
+    assert set(np.flatnonzero(~np.isnan(fc.median)) + 1) == set(H)
+    assert len(model._regressor.fits) == len(H)  # one in-context fit per horizon
+
+
+@pytest.mark.parametrize("h", H)
+def test_same_feature_columns_as_lightgbm(h):
+    model, df = fitted()
+    train = df.loc[: config.TRAIN_END]
+    lgbm = LightGBMDirect(df.loc[config.VAL_START:], horizons=(h,),
+                          params={"objective": "regression", "n_estimators": 5})
+    lgbm.fit(train[T], train[list(lgbm.covariates)])
+    assert model.feature_names_[h] == lgbm.feature_names_[h]
+    assert model.feature_names_[h] == feature_columns(feature_table(train, h))
+
+
+# Scenario: Context uses past rows only
+@pytest.mark.parametrize("h", H)
+def test_context_rows_have_targets_at_or_before_the_origin(h):
+    model, df = fitted()
+    origin = config.VAL_START + pd.Timedelta(days=3, hours=5)
+    predict_at(model, df, origin)
+    X, y = model._regressor.fits[H.index(h)]
+    target_times = X.index + pd.Timedelta(hours=h)
+    assert (target_times <= origin).all()
+    assert target_times.max() == origin  # the most recent known target is included
+    assert len(X) == model.context_size
+    expected = feature_table(df.loc[:origin], h).iloc[-model.context_size:]
+    np.testing.assert_allclose(y.to_numpy(), expected["target"].to_numpy())
+
+
+def test_context_skips_imputed_targets():
+    df = frame()
+    origin = config.VAL_START + pd.Timedelta(days=3)
+    flagged = pd.date_range(origin - pd.Timedelta(hours=30), periods=10, freq="h")
+    df.loc[flagged, IMPUTED_COLUMN] = True
+    model, _ = fitted(df=df)
+    predict_at(model, df, origin)
+    for (X, _), h in zip(model._regressor.fits, H):
+        assert not (X.index + pd.Timedelta(hours=h)).isin(flagged).any()
+        assert len(X) == model.context_size  # refilled from earlier rows
+
+
+@pytest.mark.parametrize("h", H)
+def test_query_is_the_feature_row_of_the_origin(h):
+    model, df = fitted()
+    origin = config.VAL_START + pd.Timedelta(days=4, hours=13)
+    predict_at(model, df, origin)
+    query = model._regressor.queries[H.index(h)]
+    cols = model.feature_names_[h]
+    expected = feature_table(df, h).loc[[origin], cols]
+    assert list(query.columns) == cols and TARGET_TIME_COLUMN not in query.columns
+    np.testing.assert_allclose(query.to_numpy(), expected.to_numpy(), atol=1e-9)
+
+
+def test_forecast_uses_nothing_after_the_origin():
+    model, df = fitted()
+    origin = config.VAL_START + pd.Timedelta(days=3)
+    a = predict_at(model, df, origin)
+    changed = df.copy()
+    changed.loc[changed.index > origin, [T, *COV]] = 999.0
+    b = predict_at(model, changed, origin)
+    np.testing.assert_array_equal(a.median, b.median)
+
+
+def test_predict_before_fit_is_refused():
+    df = frame()
+    hist = df.loc[: config.VAL_START]
+    model = RPT1Direct(regressor=FakeRegressor())
+    with pytest.raises(RuntimeError):
+        model.predict(hist[T], 1, hist[list(model.covariates)])
+
+
+def test_backtest_with_168_hour_origin_step():
+    df = frame()
+    model = RPT1Direct(context_size=100, regressor=FakeRegressor())
+    results, fc = backtest([model], df, config.VAL_START, END,
+                           origin_step=config.TUNING_ORIGIN_STEP)
+    assert (results["origin_step"] == 168).all()
+    assert set(results["horizon"]) == set(H)
+    assert ((fc["target"] >= config.VAL_START) & (fc["target"] <= END)).all()
+
+
+@pytest.mark.slow  # imports sap_rpt_oss (and torch)
+def test_loader_uses_the_configured_context_size(monkeypatch):
+    import sap_rpt_oss
+
+    from jena_forecast import foundation
+
+    seen = {}
+
+    class Recording:
+        def __init__(self, **kwargs):
+            seen.update(kwargs)
+
+    monkeypatch.setattr(sap_rpt_oss, "SAP_RPT_OSS_Regressor", Recording)
+    foundation.load_rpt_regressor(1234)
+    assert seen == {"max_context_size": 1234, "bagging": 1}
+
+
+# --- Script ------------------------------------------------------------------
+def test_run_rpt1_script(tmp_path, monkeypatch):
+    data = tmp_path / "hourly.parquet"
+    frame().to_parquet(data)
+    monkeypatch.setattr(config, "HOURLY_DATA_PATH", data)
+    monkeypatch.setattr(config, "VAL_END", END)
+    monkeypatch.setattr(config, "RPT_CONTEXT_SIZE", 100)
+    monkeypatch.setattr(config, "RPT_RESULTS_CSV", tmp_path / "results_rpt1.csv")
+    monkeypatch.setattr(config, "RPT_VAL_REPORT", tmp_path / "rpt1.md")
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "run_rpt1.py"
+    spec = importlib.util.spec_from_file_location("run_rpt1", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    assert module.main(regressor=FakeRegressor()) == 0
+    out = pd.read_csv(tmp_path / "results_rpt1.csv")
+    assert set(out["model"]) == {"Naive", "SeasonalNaive(m=24)", "RPT-1"}
+    assert (out["origin_step"] == config.TUNING_ORIGIN_STEP).all()
+    assert {"rmse", "mae", "mase", "flag"} <= set(out.columns)
+
+
+# --- Colab notebook ----------------------------------------------------------
+def _notebook_source(cell_type=None):
+    nb = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
+    assert nb["nbformat"] == 4
+    cells = [c for c in nb["cells"] if cell_type in (None, c["cell_type"])]
+    return "\n".join("".join(c["source"]) for c in cells)
+
+
+def test_notebook_contains_no_secrets():
+    src = _notebook_source()
+    assert not re.search(r"github_pat_\w{10,}|ghp_\w{10,}|hf_[A-Za-z0-9]{20,}", src)
+    assert "getpass" in src and "userdata" in src  # tokens are asked for at runtime
+
+
+def test_notebook_runs_the_pipeline_in_order():
+    src = _notebook_source("code")
+    steps = [config.REPO_URL.removeprefix("https://"), "requirements.txt", "sap-rpt-1-oss",
+             "huggingface_hub", "download_data.py", "prepare_data.py", "run_rpt1.py",
+             "results_rpt1.csv"]
+    positions = [src.find(s) for s in steps]
+    assert all(p >= 0 for p in positions), dict(zip(steps, positions))
+    assert positions == sorted(positions)
+
+
+def test_notebook_has_no_outputs():
+    nb = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
+    assert all(not c.get("outputs") for c in nb["cells"] if c["cell_type"] == "code")
