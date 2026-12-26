@@ -1,12 +1,11 @@
 """Backtest the LightGBM benchmark on the 2015 validation period.
 
 One direct LightGBM regressor per horizon, trained on the 2009-2014 feature tables
-(feature-engineering spec), with early stopping on 2015 and seed config.SEED.
-Origins every hour, like the baseline run; Naive and seasonal naive are run on the
-same origins for comparison. The test year is never used here.
-
-Note: 2015 is used both for early stopping and for this evaluation, so the 2015
-scores of LightGBM are slightly optimistic.
+(feature-engineering spec), seed config.SEED. The number of trees is chosen by early
+stopping on the held-out window config.LGBM_STOPPING_FOR_VAL (Jul-Dec 2014), then each
+model is refit on all of 2009-2014 with that number of trees, so 2015 plays no part in
+fitting. Origins every hour, like the baseline run; Naive and seasonal naive are run on
+the same origins for comparison. The test year is never used here.
 
 Reads   data/processed/jena_hourly.parquet
 Writes  reports/results.csv                (rows are added/updated)
@@ -59,7 +58,8 @@ def main() -> int:
         return 1
 
     hourly = pd.read_parquet(config.HOURLY_DATA_PATH)
-    lgbm = LightGBMDirect(hourly.loc[config.VAL_START : config.VAL_END])
+    stop_start, stop_end = config.LGBM_STOPPING_FOR_VAL
+    lgbm = LightGBMDirect(hourly.loc[stop_start:stop_end])
     t0 = time.time()
     results, _ = backtest([Naive(), SeasonalNaive(), lgbm], hourly, config.VAL_START, config.VAL_END)
     results = flag_leakage(results)
@@ -79,9 +79,11 @@ def main() -> int:
         "",
         "## Model",
         "",
-        "One direct regressor per horizon, trained on 2009-2014, early stopping on 2015 "
-        f"(patience {config.LGBM_EARLY_STOPPING_ROUNDS} trees), seed {config.SEED}. Because "
-        "2015 also chose the number of trees, its 2015 scores are slightly optimistic.",
+        "One direct regressor per horizon. The number of trees is chosen by early stopping "
+        f"on the held-out window {stop_start:%Y-%m-%d} to {stop_end:%Y-%m-%d} "
+        f"(patience {config.LGBM_EARLY_STOPPING_ROUNDS} trees), then each model is refit on "
+        f"all of the training period with that number of trees; seed {config.SEED}. "
+        "2015 is not used for fitting or for choosing the number of trees.",
         "",
         summary.to_markdown(index=False),
         "",

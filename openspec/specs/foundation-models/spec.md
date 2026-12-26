@@ -69,9 +69,18 @@ at the origin and not imputed. RPT-1 gives point forecasts only.
 
 ### Requirement: LightGBM benchmark
 The system SHALL train LightGBM regressors on the same feature tables as RPT-1 (one per horizon),
-with early stopping on 2015 and a fixed seed. Training rows SHALL have their target inside the
-training period and not imputed; the early-stopping rows SHALL have their target in 2015, and
-data from the test year SHALL be refused.
+with a fixed seed and the number of trees chosen by early stopping. Training rows SHALL have
+their target inside the training period and not imputed. For 2015 runs, early stopping SHALL
+use Jul-Dec 2014 (`config.LGBM_STOPPING_FOR_VAL`); for the final 2016 run, 2015. Test-year
+data SHALL be refused.
+
+#### Scenario: Early stopping for 2015 runs
+- **WHEN** LightGBM is trained for a 2015 backtest
+- **THEN** trees are fitted on targets before July 2014 and early-stopped on Jul-Dec 2014 targets, then each model is refit on all 2009-2014 targets with that number of trees, and no 2015 data is used
+
+#### Scenario: Early stopping for the final 2016 run
+- **WHEN** LightGBM is trained for the 2016 test run
+- **THEN** it is fitted on 2009-2014 and early-stopped on 2015 targets (`config.LGBM_STOPPING_FOR_TEST`)
 
 #### Scenario: Same features as RPT-1
 - **WHEN** LightGBM and RPT-1 are trained for a horizon

@@ -392,6 +392,8 @@ def test_leakage_audit_script(tmp_path, monkeypatch):
     df.to_parquet(data)
     monkeypatch.setattr(config, "HOURLY_DATA_PATH", data)
     monkeypatch.setattr(config, "LGBM_PARAMS", {"objective": "regression", "n_estimators": 50})
+    monkeypatch.setattr(config, "LGBM_STOPPING_FOR_VAL",
+                        (config.TRAIN_END - pd.Timedelta(days=10), config.TRAIN_END))
     path = Path(__file__).resolve().parents[1] / "scripts" / "leakage_audit.py"
     spec = importlib.util.spec_from_file_location("leakage_audit", path)
     module = importlib.util.module_from_spec(spec)

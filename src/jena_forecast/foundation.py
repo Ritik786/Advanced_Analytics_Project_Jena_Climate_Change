@@ -167,16 +167,23 @@ def target_frame(model: Forecaster, y: pd.Series, covariates: pd.DataFrame | Non
 
 class LightGBMDirect(Forecaster):
     """One LightGBM regressor per horizon on the feature-engineering tables (direct
-    forecasting), with early stopping on the validation period and a fixed seed.
+    forecasting), with early stopping and a fixed seed.
 
     The model declares the feature covariates (humidity, pressure, wind) and the
     `imputed` flag as covariates, so the backtest hands them over up to the
     training end (fit) or the origin (predict). The flag is only used to drop
     imputed targets from the training table; it is not a feature.
 
-    `early_stopping_data` is the hourly frame of the early-stopping period (2015).
-    It must start right after the training data and must not reach the test year.
-    The point forecast is the regressor's prediction; there are no quantiles. Hours
+    `early_stopping_data` is the hourly frame of the early-stopping period. Two cases:
+
+    - held out (2015 runs, `config.LGBM_STOPPING_FOR_VAL`): the frame is the end of
+      the training period. Trees are fitted on targets before it and early-stopped on
+      targets inside it; the model is then refit on all training targets with that
+      number of trees. Only the frame's index is used; values come from the training data.
+    - after training (final 2016 run, `config.LGBM_STOPPING_FOR_TEST`): the frame
+      starts right after the training data and the early-stopped model is kept.
+
+    It must never reach the test year. The point forecast is the regressor's prediction; there are no quantiles. Hours
     other than `horizons` are NaN (not forecast).
     """
 
@@ -205,32 +212,52 @@ class LightGBMDirect(Forecaster):
         import lightgbm as lgb
 
         train = self._frame(y_train, past_covariates)
-        stop = self.early_stopping_data[[config.TARGET_COLUMN, *self.covariates]]
-        if stop.index.min() != train.index.max() + HOUR:
-            raise ValueError("Early-stopping data must start right after the training data.")
-        both = pd.concat([train, stop])
+        stop_start, stop_end = self.early_stopping_data.index.min(), self.early_stopping_data.index.max()
+        self.held_out_ = bool(stop_end == train.index.max())
+        if self.held_out_:
+            if stop_start <= train.index.min():
+                raise ValueError("A held-out early-stopping window must leave training data before it.")
+            both = train
+        elif stop_start == train.index.max() + HOUR:
+            stop = self.early_stopping_data[[config.TARGET_COLUMN, *self.covariates]]
+            both = pd.concat([train, stop])
+        else:
+            raise ValueError(
+                "Early-stopping data must start right after the training data "
+                "or be the end of the training period."
+            )
 
-        for h in self.horizons:
-            train_table = feature_table(train, h)  # targets inside the training period only
-            val_table = feature_table(both, h)
-            val_table = val_table[val_table[TARGET_TIME_COLUMN] >= stop.index.min()]
-            cols = feature_columns(train_table)
-            model = lgb.LGBMRegressor(
-                **self.params,
+        def regressor(**overrides):
+            return lgb.LGBMRegressor(
+                **{**self.params, **overrides},
                 random_state=config.SEED,
                 deterministic=True,
                 force_row_wise=True,
                 verbose=-1,
             )
+
+        for h in self.horizons:
+            train_table = feature_table(train, h)  # targets inside the training period only
+            fit_table = (
+                train_table[train_table[TARGET_TIME_COLUMN] < stop_start] if self.held_out_ else train_table
+            )
+            val_table = feature_table(both, h)
+            val_table = val_table[val_table[TARGET_TIME_COLUMN] >= stop_start]
+            cols = feature_columns(train_table)
+            model = regressor()
             model.fit(
-                train_table[cols], train_table[FEATURE_TARGET],
+                fit_table[cols], fit_table[FEATURE_TARGET],
                 eval_X=val_table[cols],
                 eval_y=val_table[FEATURE_TARGET],
                 callbacks=[lgb.early_stopping(config.LGBM_EARLY_STOPPING_ROUNDS, verbose=False)],
             )
+            best = int(model.best_iteration_)
+            if self.held_out_:  # refit on all training targets with the chosen number of trees
+                model = regressor(n_estimators=best)
+                model.fit(train_table[cols], train_table[FEATURE_TARGET])
             self.models[h] = model
             self.feature_names_[h] = cols
-            self.best_iteration_[h] = int(model.best_iteration_)
+            self.best_iteration_[h] = best
         return self
 
     def predict(

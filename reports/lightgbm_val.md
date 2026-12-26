@@ -5,9 +5,9 @@ MASE = MAE / in-sample MAE of the one-step seasonal naive forecast (m = 24) on t
 
 | model               |   horizon |   origin step (h) |   origins |   RMSE (°C) |   MAE (°C) |   MASE |   q10-q90 coverage | flag   |
 |:--------------------|----------:|------------------:|----------:|------------:|-----------:|-------:|-------------------:|:-------|
-| LightGBM            |         1 |                 1 |      8760 |       0.632 |      0.433 |  0.167 |                nan |        |
-| LightGBM            |        24 |                 1 |      8760 |       3.089 |      2.444 |  0.941 |                nan |        |
-| LightGBM            |       168 |                 1 |      8760 |       4.411 |      3.538 |  1.363 |                nan |        |
+| LightGBM            |         1 |                 1 |      8760 |       0.635 |      0.437 |  0.168 |                nan |        |
+| LightGBM            |        24 |                 1 |      8760 |       3.100 |      2.455 |  0.946 |                nan |        |
+| LightGBM            |       168 |                 1 |      8760 |       4.425 |      3.541 |  1.364 |                nan |        |
 | Naive               |         1 |                 1 |      8760 |       0.995 |      0.712 |  0.274 |                nan |        |
 | Naive               |        24 |                 1 |      8760 |       3.564 |      2.743 |  1.057 |                nan |        |
 | Naive               |       168 |                 1 |      8760 |       5.971 |      4.761 |  1.834 |                nan |        |
@@ -17,10 +17,10 @@ MASE = MAE / in-sample MAE of the one-step seasonal naive forecast (m = 24) on t
 
 ## Model
 
-One direct regressor per horizon, trained on 2009-2014, early stopping on 2015 (patience 100 trees), seed 42. Because 2015 also chose the number of trees, its 2015 scores are slightly optimistic.
+One direct regressor per horizon. The number of trees is chosen by early stopping on the held-out window 2014-07-01 to 2014-12-31 (patience 100 trees), then each model is refit on all of the training period with that number of trees; seed 42. 2015 is not used for fitting or for choosing the number of trees.
 
 |   horizon |   trees (early stopping) |   features | top features (share of gain)                                   |
 |----------:|-------------------------:|-----------:|:---------------------------------------------------------------|
-|         1 |                      501 |         42 | T_lag_0 99%, hour_cos 0%, T_lag_1 0%, T_lag_2 0%, T_lag_20 0%  |
-|        24 |                      147 |         42 | T_lag_0 90%, doy_cos 2%, p_lag_1 1%, T_lag_24 1%, doy_sin 1%   |
-|       168 |                       68 |         42 | doy_cos 59%, T_lag_0 18%, doy_sin 7%, hour_sin 3%, T_lag_24 2% |
+|         1 |                      338 |         42 | T_lag_0 99%, hour_cos 0%, T_lag_1 0%, T_lag_2 0%, T_lag_20 0%  |
+|        24 |                       89 |         42 | T_lag_0 92%, doy_cos 2%, p_lag_1 1%, T_lag_24 1%, doy_sin 0%   |
+|       168 |                       54 |         42 | doy_cos 60%, T_lag_0 18%, doy_sin 6%, hour_sin 3%, T_lag_24 3% |

@@ -108,6 +108,11 @@ LGBM_PARAMS: dict = {  # LightGBM benchmark, one direct regressor per horizon
     "n_estimators": 5000,  # upper bound; early stopping picks the number of trees
 }
 LGBM_EARLY_STOPPING_ROUNDS: int = 100
+# Early-stopping window (inclusive). 2015 runs: the last half of the training period, held
+# out to choose the number of trees, then the model is refit on all training data, so 2015
+# plays no part. Final 2016 run: the tuning year 2015, right after the training data.
+LGBM_STOPPING_FOR_VAL: tuple = (pd.Timestamp("2014-07-01 00:00:00"), TRAIN_END)
+LGBM_STOPPING_FOR_TEST: tuple = (VAL_START, VAL_END)
 LGBM_VAL_CSV: Path = RESULTS_DIR / "lightgbm_val.csv"
 LGBM_VAL_REPORT: Path = REPORTS_DIR / "lightgbm_val.md"
 REPO_URL: str = "https://github.com/Ritik786/Advanced_Analytics_Project_Jena_Climate_Change.git"

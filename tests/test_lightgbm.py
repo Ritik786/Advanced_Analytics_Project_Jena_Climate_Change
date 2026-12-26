@@ -141,6 +141,73 @@ def test_early_stopping_data_must_follow_training():
         model.fit(train[T], train[list(model.covariates)])
 
 
+# Held-out early stopping (2015 runs): window at the end of the training period
+HELD_OUT = (config.TRAIN_END - pd.Timedelta(days=10) + pd.Timedelta(hours=1), config.TRAIN_END)
+
+
+def fitted_held_out(df=None, **kwargs):
+    df = frame() if df is None else df
+    model = LightGBMDirect(df.loc[HELD_OUT[0] : HELD_OUT[1]], params=FAST, **kwargs)
+    train = df.loc[: config.TRAIN_END]
+    return model.fit(train[T], train[list(model.covariates)]), df
+
+
+def test_config_early_stopping_windows():
+    start, end = config.LGBM_STOPPING_FOR_VAL
+    assert start == pd.Timestamp("2014-07-01 00:00") and end == config.TRAIN_END
+    assert config.LGBM_STOPPING_FOR_TEST == (config.VAL_START, config.VAL_END)
+
+
+def test_held_out_stops_on_the_window_then_refits_on_all_training(monkeypatch):
+    seen = []
+    real_fit = lgb.LGBMRegressor.fit
+
+    def spy(self, X, y, eval_X=None, eval_y=None, **kw):
+        seen.append((X.index, None if eval_X is None else eval_X.index, self.n_estimators))
+        return real_fit(self, X, y, eval_X=eval_X, eval_y=eval_y, **kw)
+
+    monkeypatch.setattr(lgb.LGBMRegressor, "fit", spy)
+    model, df = fitted_held_out()
+    assert model.held_out_ and len(seen) == 2 * len(H)
+    for i, h in enumerate(H):
+        step = pd.Timedelta(hours=h)
+        (fit_o, val_o, _), (refit_o, refit_val, n_trees) = seen[2 * i], seen[2 * i + 1]
+        assert (fit_o + step).max() < HELD_OUT[0]  # trees fitted before the window
+        assert (val_o + step).min() == HELD_OUT[0] and (val_o + step).max() == config.TRAIN_END
+        assert refit_val is None  # refit without early stopping ...
+        assert refit_o.equals(feature_table(df.loc[: config.TRAIN_END], h).index)  # ... on all training
+        assert n_trees == model.best_iteration_[h] == model.models[h].n_estimators
+        assert 1 <= n_trees <= FAST["n_estimators"]
+
+
+def test_held_out_ignores_everything_after_training():
+    model, df = fitted_held_out()
+    changed = df.copy()
+    changed.loc[changed.index > config.TRAIN_END, [T, *COV]] += 25.0
+    again, _ = fitted_held_out(changed)
+    hist = df.loc[: config.VAL_START]
+    a = model.predict(hist[T], 168, hist[list(model.covariates)])
+    b = again.predict(hist[T], 168, hist[list(model.covariates)])
+    np.testing.assert_array_equal(a.median, b.median)
+    assert model.best_iteration_ == again.best_iteration_
+
+
+def test_held_out_window_must_leave_training_data_before_it():
+    df = frame()
+    model = LightGBMDirect(df.loc[: config.TRAIN_END], params=FAST)
+    train = df.loc[: config.TRAIN_END]
+    with pytest.raises(ValueError, match="held-out"):
+        model.fit(train[T], train[list(model.covariates)])
+
+
+def test_window_straddling_the_training_end_is_refused():
+    df = frame()
+    model = LightGBMDirect(df.loc[HELD_OUT[0] : config.VAL_START + pd.Timedelta(days=2)], params=FAST)
+    train = df.loc[: config.TRAIN_END]
+    with pytest.raises(ValueError, match="right after"):
+        model.fit(train[T], train[list(model.covariates)])
+
+
 # --- Forecasting at an origin ------------------------------------------------
 def test_forecast_only_at_trained_horizons(model_and_data):
     model, df = model_and_data
@@ -231,6 +298,7 @@ def test_run_lightgbm_script(tmp_path, monkeypatch):
     frame(end=SHORT_END).to_parquet(data)
     monkeypatch.setattr(config, "HOURLY_DATA_PATH", data)
     monkeypatch.setattr(config, "VAL_END", SHORT_END)
+    monkeypatch.setattr(config, "LGBM_STOPPING_FOR_VAL", HELD_OUT)
     monkeypatch.setattr(config, "LGBM_PARAMS", FAST)
     monkeypatch.setattr(config, "RESULTS_DIR", tmp_path / "results")
     monkeypatch.setattr(config, "LGBM_VAL_CSV", tmp_path / "results" / "lgbm.csv")
@@ -245,4 +313,5 @@ def test_run_lightgbm_script(tmp_path, monkeypatch):
     assert module.main() == 0
     out = pd.read_csv(tmp_path / "results.csv")
     assert set(out["model"]) == {"Naive", "SeasonalNaive(m=24)", "LightGBM"}
-    assert "early stopping" in (tmp_path / "lgbm.md").read_text(encoding="utf-8")
+    text = (tmp_path / "lgbm.md").read_text(encoding="utf-8")
+    assert "early stopping" in text and HELD_OUT[0].strftime("%Y-%m-%d") in text

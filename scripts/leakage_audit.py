@@ -3,7 +3,7 @@
 For every model in reports/results.csv, the 2015 backtest is run twice on a 37-day
 window: once on the real data and once with every value after a cut-off shifted by
 +25 (temperature and covariates). Models are rebuilt from each dataset, including
-data they get at construction (LightGBM's early-stopping frame). Any forecast made at
+data they get at construction (LightGBM's early-stopping window). Any forecast made at
 or before the cut-off that changes has seen data from after its origin.
 
 Writes  reports/leakage_audit.md
@@ -40,7 +40,7 @@ def run(include_chronos: bool = True) -> pd.DataFrame:
     parts = []
 
     def hourly_models(data):
-        return [*all_baselines(), LightGBMDirect(data.loc[config.VAL_START : config.VAL_END])]
+        return [*all_baselines(), LightGBMDirect(data.loc[slice(*config.LGBM_STOPPING_FOR_VAL)])]
 
     t0 = time.time()
     parts.append(future_perturbation_audit(hourly_models, hourly, START, END, CUT).assign(origin_step=1))
