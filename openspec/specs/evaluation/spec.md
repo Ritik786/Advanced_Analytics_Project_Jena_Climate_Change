@@ -114,3 +114,13 @@ spec, recomputed for the whole file.
 #### Scenario: Older file layout
 - **WHEN** results.csv was written with other columns
 - **THEN** it is rewritten with exactly the columns above
+
+### Requirement: Saved forecasts
+The backtest scripts SHALL save the scored forecasts of each model, period and origin step as one
+parquet file in `reports/forecasts/` (`config.FORECASTS_DIR`) with the columns model, period_start,
+period_end, origin_step, origin, target, horizon, forecast, q10, q90 and actual, for the dashboard.
+A re-run SHALL replace the file of the same model, period and origin step.
+
+#### Scenario: Forecast file per model
+- **WHEN** a backtest script runs
+- **THEN** each of its models has one forecast file, whose rows are the forecasts that were scored

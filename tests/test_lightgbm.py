@@ -311,6 +311,8 @@ def test_run_lightgbm_script(tmp_path, monkeypatch):
     spec.loader.exec_module(module)
 
     assert module.main() == 0
+    saved = {pd.read_parquet(f)["model"].iloc[0]: f for f in config.FORECASTS_DIR.glob("*.parquet")}
+    assert set(saved) == {"Naive", "SeasonalNaive(m=24)", "LightGBM"}  # one forecast file per model (evaluation spec)
     out = pd.read_csv(tmp_path / "results.csv")
     assert set(out["model"]) == {"Naive", "SeasonalNaive(m=24)", "LightGBM"}
     text = (tmp_path / "lgbm.md").read_text(encoding="utf-8")

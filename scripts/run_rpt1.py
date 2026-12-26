@@ -10,6 +10,7 @@ Needs a Hugging Face login with access to the gated SAP/sap-rpt-1-oss checkpoint
 
 Reads   data/processed/jena_hourly.parquet
 Writes  reports/results_rpt1.csv   (same columns as reports/results.csv)
+        reports/forecasts/<period>_step168_RPT-1.parquet   (for the dashboard)
         reports/rpt1_val.md
 
 Usage:
@@ -30,6 +31,7 @@ import pandas as pd  # noqa: E402
 from jena_forecast import config  # noqa: E402
 from jena_forecast.backtest import (  # noqa: E402
     append_results,
+    save_forecasts,
     backtest,
     flag_leakage,
     results_markdown,
@@ -47,9 +49,10 @@ def main(regressor=None) -> int:
     hourly = pd.read_parquet(config.HOURLY_DATA_PATH)
     models = [Naive(), SeasonalNaive(), RPT1Direct(regressor=regressor)]
     t0 = time.time()
-    results, _ = backtest(
+    results, forecasts = backtest(
         models, hourly, config.VAL_START, config.VAL_END, origin_step=config.TUNING_ORIGIN_STEP
     )
+    rpt_file = save_forecasts(forecasts, config.VAL_START, config.VAL_END, config.TUNING_ORIGIN_STEP)[-1]
     results = flag_leakage(results)
     print(f"Backtest took {time.time() - t0:.0f} s; origins every {config.TUNING_ORIGIN_STEP} h; "
           f"context {config.RPT_CONTEXT_SIZE} rows.\n")
@@ -65,7 +68,7 @@ def main(regressor=None) -> int:
         "target time is at or before the origin; same feature columns as LightGBM.\n"
     )
     config.RPT_VAL_REPORT.write_text(report, encoding="utf-8")
-    print(f"\nWrote {config.RPT_RESULTS_CSV} and {config.RPT_VAL_REPORT}")
+    print(f"\nWrote {config.RPT_RESULTS_CSV}, {config.RPT_VAL_REPORT} and {rpt_file}")
     return 0
 
 

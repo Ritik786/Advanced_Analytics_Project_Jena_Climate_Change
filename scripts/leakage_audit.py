@@ -22,17 +22,48 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 from jena_forecast import config  # noqa: E402
 from jena_forecast.backtest import future_perturbation_audit  # noqa: E402
 from jena_forecast.baselines import all_baselines  # noqa: E402
-from jena_forecast.foundation import LightGBMDirect, chronos_grid  # noqa: E402
+from jena_forecast.foundation import LightGBMDirect, RPT1Direct, chronos_grid  # noqa: E402
 
 START = config.VAL_START
 END = config.VAL_START + pd.Timedelta(days=30) - pd.Timedelta(hours=1)
 CUT = config.VAL_START + pd.Timedelta(days=15)
 REPORT = config.REPORTS_DIR / "leakage_audit.md"
+# RPT-1 runs only on a GPU (Colab). Its pipeline is audited with a stand-in regressor whose
+# output depends on every value it is given, over all of 2015 at the RPT-1 origin step.
+RPT_START, RPT_END = config.VAL_START, config.VAL_END
+RPT_CUT = config.VAL_START + pd.Timedelta(days=182)
+RPT_NAME = "RPT-1 (inputs to the regressor)"
+
+
+class InputDigest:
+    """Stand-in for SAP_RPT_OSS_Regressor: each prediction is a weighted sum of every
+    context value, context target and query value, so any change in what the model is
+    given changes the prediction."""
+
+    def fit(self, X, y):
+        w = np.arange(1, X.shape[1] + 1)
+        self._digest = float((X.to_numpy() * w).sum() + 3.0 * np.asarray(y).sum())
+        return self
+
+    def predict(self, X):
+        w = np.arange(1, X.shape[1] + 1)
+        return self._digest * 1e-9 + (X.to_numpy() * w).sum(axis=1)
+
+
+def rpt_pipeline_audit(hourly: pd.DataFrame) -> pd.DataFrame:
+    def models(_):
+        rpt = RPT1Direct(regressor=InputDigest())
+        rpt.name = RPT_NAME
+        return [rpt]
+
+    return future_perturbation_audit(models, hourly, RPT_START, RPT_END, RPT_CUT,
+                                     origin_step=config.TUNING_ORIGIN_STEP, tolerance=0.0)
 
 
 def run(include_chronos: bool = True) -> pd.DataFrame:
@@ -45,6 +76,9 @@ def run(include_chronos: bool = True) -> pd.DataFrame:
     t0 = time.time()
     parts.append(future_perturbation_audit(hourly_models, hourly, START, END, CUT).assign(origin_step=1))
     print(f"baselines + LightGBM: {time.time() - t0:.0f} s", flush=True)
+    t0 = time.time()
+    parts.append(rpt_pipeline_audit(hourly).assign(origin_step=config.TUNING_ORIGIN_STEP))
+    print(f"RPT-1 pipeline: {time.time() - t0:.0f} s", flush=True)
     if include_chronos:
         t0 = time.time()
         parts.append(future_perturbation_audit(lambda d: chronos_grid(), hourly, START, END, CUT,
@@ -68,6 +102,12 @@ def main() -> int:
         f"Backtest window {START} to {END}; every value after {CUT} shifted by +25 and the "
         "models rebuilt. Forecasts made at origins up to the cut-off are compared; a model "
         "passes if none of them changes (tolerance 1e-9).",
+        "",
+        f"RPT-1 needs a GPU, so its row audits what the model is given: the real RPT-1 "
+        f"pipeline (context of {config.RPT_CONTEXT_SIZE} rows, query row) on {RPT_START:%Y-%m-%d} "
+        f"to {RPT_END:%Y-%m-%d}, cut-off {RPT_CUT:%Y-%m-%d}, origins every "
+        f"{config.TUNING_ORIGIN_STEP} h, with a stand-in regressor whose output depends on every "
+        "value it receives (tolerance 0). The model cannot see anything else.",
         "",
         out.to_markdown(index=False, floatfmt=".3g"),
         "",

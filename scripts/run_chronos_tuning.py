@@ -11,6 +11,7 @@ Reads   data/processed/jena_hourly.parquet
 Writes  reports/results.csv                       (rows are added/updated)
         reports/results/chronos_tuning_val.csv
         reports/chronos_tuning_val.md
+        reports/forecasts/*_step168_*.parquet  (forecasts per model, for the dashboard)
 
 Usage:
     python scripts/run_chronos_tuning.py
@@ -30,6 +31,7 @@ import pandas as pd  # noqa: E402
 from jena_forecast import config  # noqa: E402
 from jena_forecast.backtest import (  # noqa: E402
     append_results,
+    save_forecasts,
     backtest,
     flag_leakage,
     results_markdown,
@@ -47,9 +49,10 @@ def main(pipeline=None) -> int:
     hourly = pd.read_parquet(config.HOURLY_DATA_PATH)
     models = [Naive(), SeasonalNaive(), *chronos_grid(pipeline)]
     t0 = time.time()
-    results, _ = backtest(
+    results, forecasts = backtest(
         models, hourly, config.VAL_START, config.VAL_END, origin_step=config.TUNING_ORIGIN_STEP
     )
+    save_forecasts(forecasts, config.VAL_START, config.VAL_END, config.TUNING_ORIGIN_STEP)
     results = flag_leakage(results)
     print(f"Backtest took {time.time() - t0:.0f} s; origins every {config.TUNING_ORIGIN_STEP} h.\n")
     print(results.to_string(index=False, na_rep="-", float_format=lambda v: f"{v:.3f}"))

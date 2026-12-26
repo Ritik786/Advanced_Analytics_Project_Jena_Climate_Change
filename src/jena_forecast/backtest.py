@@ -18,7 +18,9 @@ better than Naive.
 
 from __future__ import annotations
 
+import re
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -155,6 +157,41 @@ def backtest(
     results = score(forecasts, scale)
     results.insert(2, "origin_step", origin_step)
     return results, forecasts
+
+
+FORECAST_FILE_COLUMNS = [
+    "model", "period_start", "period_end", "origin_step",
+    "origin", "target", "horizon", "forecast", "q10", "q90", "actual",
+]
+
+
+def forecast_file(
+    model: str, start: pd.Timestamp, end: pd.Timestamp, origin_step: int, directory: Path | None = None
+) -> Path:
+    """Path of the saved forecasts of one model, evaluation period and origin step."""
+    directory = config.FORECASTS_DIR if directory is None else Path(directory)
+    slug = re.sub(r"[^A-Za-z0-9]+", "-", model).strip("-")
+    return directory / f"{start:%Y%m%d}-{end:%Y%m%d}_step{origin_step}_{slug}.parquet"
+
+
+def save_forecasts(
+    forecasts: pd.DataFrame,
+    start: pd.Timestamp,
+    end: pd.Timestamp,
+    origin_step: int,
+    directory: Path | None = None,
+) -> list[Path]:
+    """Write the scored forecasts of a backtest (second output of `backtest`), one
+    parquet file per model, for the dashboard. Columns: FORECAST_FILE_COLUMNS.
+    An existing file of the same model, period and origin step is replaced."""
+    paths = []
+    for name, part in forecasts.groupby("model", sort=False):
+        path = forecast_file(name, start, end, origin_step, directory)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        out = part.assign(period_start=start, period_end=end, origin_step=origin_step)
+        out[FORECAST_FILE_COLUMNS].to_parquet(path, index=False)
+        paths.append(path)
+    return paths
 
 
 def score(forecasts: pd.DataFrame, mase_scale: float) -> pd.DataFrame:

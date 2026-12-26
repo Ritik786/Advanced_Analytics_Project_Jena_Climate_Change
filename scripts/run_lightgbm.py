@@ -11,6 +11,7 @@ Reads   data/processed/jena_hourly.parquet
 Writes  reports/results.csv                (rows are added/updated)
         reports/results/lightgbm_val.csv
         reports/lightgbm_val.md
+        reports/forecasts/*_step1_*.parquet  (forecasts per model, for the dashboard)
 
 Usage:
     python scripts/run_lightgbm.py
@@ -29,6 +30,7 @@ import pandas as pd  # noqa: E402
 from jena_forecast import config  # noqa: E402
 from jena_forecast.backtest import (  # noqa: E402
     append_results,
+    save_forecasts,
     backtest,
     flag_leakage,
     results_markdown,
@@ -61,7 +63,8 @@ def main() -> int:
     stop_start, stop_end = config.LGBM_STOPPING_FOR_VAL
     lgbm = LightGBMDirect(hourly.loc[stop_start:stop_end])
     t0 = time.time()
-    results, _ = backtest([Naive(), SeasonalNaive(), lgbm], hourly, config.VAL_START, config.VAL_END)
+    results, forecasts = backtest([Naive(), SeasonalNaive(), lgbm], hourly, config.VAL_START, config.VAL_END)
+    save_forecasts(forecasts, config.VAL_START, config.VAL_END, 1)
     results = flag_leakage(results)
     print(f"Backtest took {time.time() - t0:.0f} s; origins every hour.\n")
 

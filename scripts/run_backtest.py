@@ -4,6 +4,7 @@ Reads   data/processed/jena_hourly.parquet
 Writes  reports/results.csv                  (shared results file; rows are added/updated)
         reports/results/backtest_val.csv     (this run: RMSE, MAE, MASE, coverage per model and horizon)
         reports/backtest_val.md
+        reports/forecasts/*_step1_*.parquet  (forecasts per model, for the dashboard)
 
 Exponential smoothing parameters are estimated once on 2009-2014 and stay fixed
 during the backtest. The test year is never used here.
@@ -24,6 +25,7 @@ import pandas as pd  # noqa: E402
 from jena_forecast import config  # noqa: E402
 from jena_forecast.backtest import (  # noqa: E402
     append_results,
+    save_forecasts,
     backtest,
     flag_leakage,
     results_markdown,
@@ -48,7 +50,8 @@ def main() -> int:
 
     hourly = pd.read_parquet(config.HOURLY_DATA_PATH)
     models = all_baselines()
-    results, _ = backtest(models, hourly, config.VAL_START, config.VAL_END)
+    results, forecasts = backtest(models, hourly, config.VAL_START, config.VAL_END)
+    save_forecasts(forecasts, config.VAL_START, config.VAL_END, 1)
     results = flag_leakage(results)  # warns about any model far better than Naive
 
     params = parameter_table(models)

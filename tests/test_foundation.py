@@ -263,6 +263,8 @@ def test_run_chronos_tuning_script(tmp_path, monkeypatch):
     spec.loader.exec_module(module)
 
     assert module.main(pipeline=FakePipeline()) == 0
+    saved = {pd.read_parquet(f)["model"].iloc[0]: f for f in config.FORECASTS_DIR.glob("*.parquet")}
+    assert set(saved) == set(pd.read_csv(config.RESULTS_CSV)["model"])  # one forecast file per model (evaluation spec)
     out = pd.read_csv(tmp_path / "results.csv")
     assert out["model"].nunique() == 2 + 2 * len(config.CHRONOS_CONTEXT_LENGTHS)
     assert (out["origin_step"] == config.TUNING_ORIGIN_STEP).all()

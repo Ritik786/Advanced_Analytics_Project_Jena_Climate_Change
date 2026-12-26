@@ -83,6 +83,7 @@ DAYS_PER_YEAR: float = 365.25
 # --- Evaluation --------------------------------------------------------------
 RESULTS_DIR: Path = REPORTS_DIR / "results"
 RESULTS_CSV: Path = REPORTS_DIR / "results.csv"  # shared results file (all models, periods)
+FORECASTS_DIR: Path = REPORTS_DIR / "forecasts"  # one parquet per model, period and origin step
 VAL_BACKTEST_CSV: Path = RESULTS_DIR / "backtest_val.csv"
 VAL_BACKTEST_REPORT: Path = REPORTS_DIR / "backtest_val.md"
 QUANTILES: tuple[float, float] = (0.1, 0.9)  # q10 and q90; nominal interval coverage 80 %

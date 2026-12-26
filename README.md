@@ -32,6 +32,16 @@ python scripts/download_data.py   # fetches the dataset into data/raw/
 pytest
 ```
 
+## Dashboard
+
+```bash
+streamlit run src/jena_forecast/dashboard.py
+```
+
+It only reads saved results (`reports/results.csv`, `reports/results_rpt1.csv` if present,
+and the forecast files in `reports/forecasts/` written by the `scripts/run_*.py` backtests);
+it never trains a model. Models without saved results are not listed.
+
 ## Layout
 
 ```

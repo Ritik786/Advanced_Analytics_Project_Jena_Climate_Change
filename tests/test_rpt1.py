@@ -230,6 +230,8 @@ def test_run_rpt1_script(tmp_path, monkeypatch):
     spec.loader.exec_module(module)
 
     assert module.main(regressor=FakeRegressor()) == 0
+    saved = {pd.read_parquet(f)["model"].iloc[0]: f for f in config.FORECASTS_DIR.glob("*.parquet")}
+    assert set(saved) == {"Naive", "SeasonalNaive(m=24)", "RPT-1"}  # one forecast file per model (evaluation spec)
     out = pd.read_csv(tmp_path / "results_rpt1.csv")
     assert set(out["model"]) == {"Naive", "SeasonalNaive(m=24)", "RPT-1"}
     assert (out["origin_step"] == config.TUNING_ORIGIN_STEP).all()
@@ -263,3 +265,54 @@ def test_notebook_runs_the_pipeline_in_order():
 def test_notebook_has_no_outputs():
     nb = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
     assert all(not c.get("outputs") for c in nb["cells"] if c["cell_type"] == "code")
+
+
+# --- Leakage audit of the RPT-1 pipeline (scripts/leakage_audit.py) ------------------
+def _audit_module():
+    path = Path(__file__).resolve().parents[1] / "scripts" / "leakage_audit.py"
+    spec = importlib.util.spec_from_file_location("leakage_audit", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class LeakyRPT(RPT1Direct):
+    """Deliberately leaky: adds the next hour's target to the query row."""
+
+    def __init__(self, data, **kw):
+        super().__init__(**kw)
+        self.data = data
+
+    def predict(self, history, horizon, past_covariates=None):
+        nxt = self.data[T].get(history.index[-1] + pd.Timedelta(hours=1), 0.0)
+        fc = super().predict(history, horizon, past_covariates)
+        return Forecast(fc.median + nxt)
+
+
+def test_rpt_pipeline_audit_passes_clean_and_catches_a_leak():
+    from jena_forecast.backtest import future_perturbation_audit
+
+    audit = _audit_module()
+    df = frame(end=config.VAL_START + pd.Timedelta(days=13, hours=23))
+    start, end = config.VAL_START, config.VAL_START + pd.Timedelta(days=13, hours=23)
+    cut = config.VAL_START + pd.Timedelta(days=7)
+    make = {"clean": lambda d: [RPT1Direct(context_size=200, regressor=audit.InputDigest())],
+            "leaky": lambda d: [LeakyRPT(d, context_size=200, regressor=audit.InputDigest())]}
+    out = {k: future_perturbation_audit(f, df, start, end, cut, origin_step=24, tolerance=0.0)
+           for k, f in make.items()}
+    assert out["clean"]["passed"].all() and out["clean"]["n_compared"].iloc[0] > 0
+    assert not out["leaky"]["passed"].any()
+
+
+def test_input_digest_depends_on_every_value():
+    audit = _audit_module()
+    X = pd.DataFrame(np.arange(12.0).reshape(4, 3), columns=list("abc"))
+    y = pd.Series([1.0, 2.0, 3.0, 4.0])
+    base = audit.InputDigest().fit(X, y).predict(X)
+    for i in range(4):
+        y2 = y.copy(); y2.iloc[i] += 25
+        assert not np.array_equal(audit.InputDigest().fit(X, y2).predict(X), base)
+        for c in X.columns:
+            X2 = X.copy(); X2.loc[i, c] += 25
+            assert not np.array_equal(audit.InputDigest().fit(X2, y).predict(X), base)
+            assert not np.array_equal(audit.InputDigest().fit(X, y).predict(X2)[i], base[i])

@@ -215,6 +215,8 @@ def test_run_backtest_script(tmp_path, monkeypatch):
     spec.loader.exec_module(module)
 
     assert module.main() == 0
+    saved = {pd.read_parquet(f)["model"].iloc[0]: f for f in config.FORECASTS_DIR.glob("*.parquet")}
+    assert set(saved) == set(pd.read_csv(config.RESULTS_CSV)["model"])  # one forecast file per model (evaluation spec)
     out = pd.read_csv(tmp_path / "results" / "val.csv")
     assert set(out["horizon"]) == set(H)
     assert out["model"].nunique() == 5  # naive, seasonal naive, SES, Holt, Holt-Winters
@@ -399,7 +401,9 @@ def test_leakage_audit_script(tmp_path, monkeypatch):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     monkeypatch.setattr(module, "REPORT", tmp_path / "audit.md")
+    monkeypatch.setattr(module, "RPT_END", df.index.max())  # the synthetic data ends in January
+    monkeypatch.setattr(module, "RPT_CUT", config.VAL_START + pd.Timedelta(days=15))
     monkeypatch.setattr(sys, "argv", ["leakage_audit.py", "--no-chronos"])
     assert module.main() == 0
     text = (tmp_path / "audit.md").read_text(encoding="utf-8")
-    assert "| Naive " in text and "LightGBM" in text
+    assert "| Naive " in text and "LightGBM" in text and "RPT-1 (inputs to the regressor)" in text
