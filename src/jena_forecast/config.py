@@ -88,7 +88,10 @@ VAL_BACKTEST_CSV: Path = RESULTS_DIR / "backtest_val.csv"
 VAL_BACKTEST_REPORT: Path = REPORTS_DIR / "backtest_val.md"
 TEST_BACKTEST_CSV: Path = RESULTS_DIR / "backtest_test.csv"  # final 2016 run (scripts/run_all.py)
 TEST_BACKTEST_REPORT: Path = REPORTS_DIR / "backtest_test.md"
-FINAL_ORIGIN_STEP: int = 1  # final 2016 run: forecasts from every hour
+# Final 2016 run, fixed before it is run (no setting may change after seeing 2016 results):
+FINAL_ORIGIN_STEP: int = 24  # one origin a day at 00:00, the same origins for every model
+ES_FIT_END_FOR_TEST: pd.Timestamp = VAL_END  # smoothing parameters refit on 2009-2015 (baseline spec)
+FINAL_EXAMPLE_ORIGIN: pd.Timestamp = pd.Timestamp("2016-07-04 00:00:00")  # example_week.png: 168 h after it
 QUANTILES: tuple[float, float] = (0.1, 0.9)  # q10 and q90; nominal interval coverage 80 %
 # Leakage check (testing-and-quality spec): flag a model whose MAE at any horizon is
 # below this fraction of Naive's MAE at the same horizon.
@@ -102,8 +105,14 @@ CHRONOS_MODEL_ID: str = "amazon/chronos-2"
 CHRONOS_CONTEXT_LENGTHS: tuple[int, ...] = (512, 2048, 8192)  # hours, tuned on 2015
 CHRONOS_COVARIATES: tuple[str, ...] = tuple(FEATURE_COVARIATES.values())  # past-only
 CHRONOS_SELECTION_HORIZON: int = 24  # context length chosen by RMSE at this horizon
+# Final: chosen on 2015 by 24-hour RMSE (2.686 univariate, 2.713 with covariates; see
+# reports/chronos_tuning_val.md). Overall best: univariate, 2048 hours.
+CHRONOS_FINAL_CONTEXT: dict[str, int] = {"univariate": 2048, "with covariates": 2048}
+CHRONOS_FINAL_PRIMARY: str = "univariate"  # overall best on 2015; the Diebold-Mariano tests use it
 CHRONOS_TUNING_CSV: Path = RESULTS_DIR / "chronos_tuning_val.csv"
 CHRONOS_TUNING_REPORT: Path = REPORTS_DIR / "chronos_tuning_val.md"
+# Final, not tuned on 2015: the number of trees is chosen by early stopping at run time
+# (Jul-Dec 2014 for 2015 runs, 2015 for the final 2016 run; see LGBM_STOPPING_FOR_*).
 LGBM_PARAMS: dict = {  # LightGBM benchmark, one direct regressor per horizon
     "objective": "regression",  # squared error; early stopping on validation RMSE
     "learning_rate": 0.05,
@@ -120,6 +129,7 @@ LGBM_STOPPING_FOR_TEST: tuple = (VAL_START, VAL_END)
 LGBM_VAL_CSV: Path = RESULTS_DIR / "lightgbm_val.csv"
 LGBM_VAL_REPORT: Path = REPORTS_DIR / "lightgbm_val.md"
 REPO_URL: str = "https://github.com/Ritik786/Advanced_Analytics_Project_Jena_Climate_Change.git"
+# Final: the only RPT-1 context size run on 2015 (not tuned against other sizes).
 RPT_CONTEXT_SIZE: int = 2000  # most recent feature-table rows used as in-context examples
 RPT_PREDICT_CHUNK: int = 256  # rows per predict call; a one-row chunk is padded (library bug)
 RPT_RESULTS_CSV: Path = REPORTS_DIR / "results_rpt1.csv"  # written by the Colab run

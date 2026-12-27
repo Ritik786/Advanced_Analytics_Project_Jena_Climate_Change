@@ -7,9 +7,10 @@ Steps, in order:
   4. final 2016 backtest of all models, origins every config.FINAL_ORIGIN_STEP hours
 
 The test year 2016 is used only in step 4, and every choice step 4 uses was made on
-2014-2015: the Chronos-2 context lengths (best univariate and best with covariates by
-config.CHRONOS_SELECTION_HORIZON RMSE on the 2015 tuning run) and LightGBM's number of
-trees (early stopping on 2015, config.LGBM_STOPPING_FOR_TEST). RPT-1 needs a GPU and
+2014-2015 and frozen in config before the test run: the Chronos-2 context lengths
+(config.CHRONOS_FINAL_CONTEXT, best by config.CHRONOS_SELECTION_HORIZON RMSE on the 2015
+tuning run) and LightGBM's number of trees (early stopping on 2015,
+config.LGBM_STOPPING_FOR_TEST). RPT-1 needs a GPU and
 Hugging Face access to its checkpoint, so it is included only with --rpt.
 
 Reads   data/raw/ (step 1), data/processed/jena_hourly.parquet
@@ -47,7 +48,7 @@ from jena_forecast.backtest import (  # noqa: E402
     save_forecasts,
 )
 from jena_forecast.baselines import all_baselines  # noqa: E402
-from jena_forecast.foundation import Chronos2, LightGBMDirect, RPT1Direct, choose_context  # noqa: E402
+from jena_forecast.foundation import Chronos2, LightGBMDirect, RPT1Direct  # noqa: E402
 
 SCRIPTS = Path(__file__).resolve().parent
 PREPARATION = ["prepare_data", "run_eda"]
@@ -74,24 +75,18 @@ def tuning_results(results: pd.DataFrame) -> pd.DataFrame:
     return results[(start == config.VAL_START) & (end == config.VAL_END)]
 
 
-def chosen_chronos(results: pd.DataFrame, pipeline=None) -> list[Chronos2]:
-    """Chronos-2 with the context length chosen on 2015: best univariate, best with covariates."""
-    rows = tuning_results(results)
-    rows = rows[rows["origin_step"] == config.TUNING_ORIGIN_STEP]
-    if not rows["model"].str.startswith("Chronos2").any():
-        raise ValueError("No 2015 Chronos-2 tuning results; run scripts/run_chronos_tuning.py "
-                         "first or pass --no-chronos.")
-    best, _ = choose_context(rows)
-    return [Chronos2(int(r.context_length), use_covariates=r.variant == "with covariates",
-                     pipeline=pipeline) for r in best.itertuples()]
+def chosen_chronos(pipeline=None) -> list[Chronos2]:
+    """Chronos-2 with the context lengths frozen in config.CHRONOS_FINAL_CONTEXT (chosen on 2015)."""
+    return [Chronos2(ctx, use_covariates=variant == "with covariates", pipeline=pipeline)
+            for variant, ctx in config.CHRONOS_FINAL_CONTEXT.items()]
 
 
-def final_models(hourly: pd.DataFrame, results: pd.DataFrame, chronos: bool = True,
-                 rpt: bool = False, pipeline=None, regressor=None) -> list:
+def final_models(hourly: pd.DataFrame, chronos: bool = True, rpt: bool = False,
+                 pipeline=None, regressor=None) -> list:
     stop_start, stop_end = config.LGBM_STOPPING_FOR_TEST
     models = [*all_baselines(), LightGBMDirect(hourly.loc[stop_start:stop_end])]
     if chronos:
-        models += chosen_chronos(results, pipeline)
+        models += chosen_chronos(pipeline)
     if rpt:
         models.append(RPT1Direct(regressor=regressor))
     return models
@@ -100,9 +95,7 @@ def final_models(hourly: pd.DataFrame, results: pd.DataFrame, chronos: bool = Tr
 def final_run(chronos: bool = True, rpt: bool = False, pipeline=None, regressor=None) -> pd.DataFrame:
     """Step 4: backtest all models on 2016 and save results, forecasts and a report."""
     hourly = pd.read_parquet(config.HOURLY_DATA_PATH)
-    results_so_far = pd.read_csv(config.RESULTS_CSV) if config.RESULTS_CSV.exists() else pd.DataFrame(
-        columns=["model", "horizon", "period_start", "period_end", "origin_step"])
-    models = final_models(hourly, results_so_far, chronos, rpt, pipeline, regressor)
+    models = final_models(hourly, chronos, rpt, pipeline, regressor)
     step = config.FINAL_ORIGIN_STEP
     print(f"Final 2016 run: {', '.join(m.name for m in models)}; origins every {step} h.", flush=True)
     results, forecasts = backtest(models, hourly, config.TEST_START, config.TEST_END,

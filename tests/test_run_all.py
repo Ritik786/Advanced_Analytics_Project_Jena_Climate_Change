@@ -16,7 +16,8 @@ from jena_forecast.data import IMPUTED_COLUMN
 from jena_forecast.foundation import Chronos2, LightGBMDirect, RPT1Direct
 
 T = config.TARGET_COLUMN
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "run_all.py"
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "run_all.py"
 
 
 def load():
@@ -81,27 +82,44 @@ def test_a_failing_step_stops_the_pipeline(monkeypatch):
     assert calls == ["prepare_data", "run_eda"]
 
 
-def test_chronos_context_is_chosen_on_2015_only():
-    module = load()
-    results = pd.concat([
-        tuning_rows(best=(2048, 512)),
-        tuning_rows(best=(8192, 8192), period=(config.TEST_START, config.TEST_END)),  # must be ignored
-    ])
-    models = module.chosen_chronos(results)
-    assert [(m.context_length, m.use_covariates) for m in models] == [(2048, False), (512, True)]
+def test_chronos_uses_the_frozen_context_lengths():
+    models = load().chosen_chronos()
+    assert [(m.context_length, m.use_covariates) for m in models] == [
+        (config.CHRONOS_FINAL_CONTEXT["univariate"], False),
+        (config.CHRONOS_FINAL_CONTEXT["with covariates"], True),
+    ]
 
 
-def test_missing_tuning_results_are_explained():
-    module = load()
-    with pytest.raises(ValueError, match="run_chronos_tuning"):
-        module.chosen_chronos(tuning_rows(period=(config.TEST_START, config.TEST_END)))
+def test_frozen_context_matches_the_2015_choice_in_results_csv():
+    """config.CHRONOS_FINAL_CONTEXT is what choose_context picks from the 2015 tuning rows."""
+    from jena_forecast.foundation import choose_context
+
+    results = pd.read_csv(ROOT / "reports" / "results.csv")
+    rows = results[(pd.to_datetime(results["period_start"]) == config.VAL_START)
+                   & (pd.to_datetime(results["period_end"]) == config.VAL_END)
+                   & (results["origin_step"] == config.TUNING_ORIGIN_STEP)]
+    best, overall = choose_context(rows)
+    assert dict(zip(best["variant"], best["context_length"])) == config.CHRONOS_FINAL_CONTEXT
+    primary = "with covariates" if "+cov" in overall else "univariate"
+    assert primary == config.CHRONOS_FINAL_PRIMARY
+
+
+def test_final_settings_are_frozen():
+    """The settings of the 2016 run, fixed before it was run (commit "freeze final settings")."""
+    assert config.FINAL_ORIGIN_STEP == 24
+    assert config.ES_FIT_END_FOR_TEST == config.VAL_END
+    assert config.FINAL_EXAMPLE_ORIGIN == pd.Timestamp("2016-07-04 00:00")
+    assert config.CHRONOS_FINAL_CONTEXT == {"univariate": 2048, "with covariates": 2048}
+    assert config.CHRONOS_FINAL_PRIMARY == "univariate"
+    assert config.LGBM_STOPPING_FOR_TEST == (config.VAL_START, config.VAL_END)
+    assert config.RPT_CONTEXT_SIZE == 2000
 
 
 def test_final_models_are_all_models(monkeypatch):
     module = load()
     idx = pd.date_range(config.TRAIN_END - pd.Timedelta(days=5), config.TEST_START + pd.Timedelta(days=1), freq="h")
     hourly = pd.DataFrame({T: 1.0}, index=idx)
-    models = module.final_models(hourly, tuning_rows(), rpt=True, pipeline=FakePipeline(), regressor=object())
+    models = module.final_models(hourly, rpt=True, pipeline=FakePipeline(), regressor=object())
     names = [m.name for m in models]
     assert names[:5] == ["Naive", "SeasonalNaive(m=24)", "SES", "Holt(damped)", "HoltWinters(m=24)"]
     lgbm = next(m for m in models if isinstance(m, LightGBMDirect))
@@ -109,7 +127,7 @@ def test_final_models_are_all_models(monkeypatch):
     assert lgbm.early_stopping_data.index.max() == config.VAL_END
     assert sum(isinstance(m, Chronos2) for m in models) == 2
     assert isinstance(models[-1], RPT1Direct)
-    assert [m.name for m in module.final_models(hourly, tuning_rows(), chronos=False)] == names[:6]
+    assert [m.name for m in module.final_models(hourly, chronos=False)] == names[:6]
 
 
 def test_run_all_seeds_first(monkeypatch):
@@ -152,7 +170,7 @@ def test_final_run_writes_2016_results_forecasts_and_report(tmp_path, monkeypatc
     out = pd.read_csv(tmp_path / "results.csv")
     final = out[out["period_start"] == str(config.TEST_START)]
     expected = {"Naive", "SeasonalNaive(m=24)", "SES", "Holt(damped)", "HoltWinters(m=24)", "LightGBM",
-                "Chronos2(ctx=2048)", "Chronos2+cov(ctx=512)"}
+                "Chronos2(ctx=2048)", "Chronos2+cov(ctx=2048)"}
     assert set(final["model"]) == expected
     assert (final["origin_step"] == config.FINAL_ORIGIN_STEP).all()
     assert len(out[out["period_start"] == str(config.VAL_START)]) == len(tuning_rows())  # 2015 rows kept
