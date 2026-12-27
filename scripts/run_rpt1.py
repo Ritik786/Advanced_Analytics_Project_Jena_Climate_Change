@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import pandas as pd  # noqa: E402
 
 from jena_forecast import config  # noqa: E402
+from jena_forecast.seeds import set_seeds  # noqa: E402
 from jena_forecast.backtest import (  # noqa: E402
     append_results,
     save_forecasts,
@@ -41,6 +42,7 @@ from jena_forecast.foundation import RPT1Direct  # noqa: E402
 
 
 def main(regressor=None) -> int:
+    set_seeds()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     if not config.HOURLY_DATA_PATH.exists():
         print(f"Missing {config.HOURLY_DATA_PATH}. Run: python scripts/prepare_data.py")

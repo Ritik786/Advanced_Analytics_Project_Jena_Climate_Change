@@ -16,7 +16,6 @@ are sorted per hour (monotone rearrangement), so q10 <= median <= q90 always.
 from __future__ import annotations
 
 import logging
-import sys
 
 import numpy as np
 import pandas as pd
@@ -32,6 +31,7 @@ from jena_forecast.features import (
     origin_features,
 )
 from jena_forecast.models import Forecast, Forecaster
+from jena_forecast.seeds import set_seeds
 
 log = logging.getLogger(__name__)
 
@@ -87,9 +87,7 @@ class Chronos2(Forecaster):
         """Zero-shot: only loads the model and sets the seed; y_train is not used."""
         if self._pipeline is None:
             self._pipeline = load_pipeline()
-        torch = sys.modules.get("torch")  # loaded with any real pipeline; fakes don't need it
-        if torch is not None:
-            torch.manual_seed(config.SEED)
+        set_seeds()  # numpy, random and torch (loaded with any real pipeline)
         return self
 
     def context(self, history: pd.Series, past_covariates: pd.DataFrame | None = None) -> dict:
@@ -344,9 +342,7 @@ class RPT1Direct(Forecaster):
         """No training: loads the model, sets the seed and records the feature columns."""
         if self._regressor is None:
             self._regressor = load_rpt_regressor(self.context_size)
-        torch = sys.modules.get("torch")
-        if torch is not None:
-            torch.manual_seed(config.SEED)
+        set_seeds()  # numpy, random and torch (loaded with the regressor)
         frame = target_frame(self, y_train, past_covariates)
         for h in self.horizons:
             sample = frame.iloc[-(history_hours_needed() + h + 48):]

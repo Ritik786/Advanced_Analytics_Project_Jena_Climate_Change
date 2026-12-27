@@ -31,6 +31,7 @@ def test_forecast_length_matches_horizon(horizon):
     assert np.isfinite(fc.median).all()
 
 
+# Requirement: Seasonal naive baseline
 # Scenario: Forecast repeats the last observed day
 @pytest.mark.parametrize("h", config.HORIZONS)
 def test_forecast_formula(h):

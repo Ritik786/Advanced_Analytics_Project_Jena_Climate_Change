@@ -75,7 +75,7 @@ def period_of(results):
     return db.periods(results)[0]
 
 
-# --- Saving forecast files (backtest) ---------------------------------------------
+# --- Requirement: Saved forecasts (evaluation spec) ------------------------------
 def test_save_forecasts_writes_one_file_per_model(tmp_path):
     fc = fake_forecasts(["Naive", "Chronos2+cov(ctx=512)"], 1)
     paths = save_forecasts(fc, config.VAL_START, SMALL_END, 1, tmp_path)

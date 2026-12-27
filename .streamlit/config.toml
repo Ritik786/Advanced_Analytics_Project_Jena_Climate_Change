@@ -1,0 +1,8 @@
+# Streamlit settings for `streamlit run src/jena_forecast/dashboard.py`, run from the
+# project root. The dashboard is only reachable from this computer.
+[server]
+address = "localhost"
+
+[browser]
+serverAddress = "localhost"
+gatherUsageStats = false

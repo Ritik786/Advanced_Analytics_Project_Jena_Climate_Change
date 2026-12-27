@@ -86,6 +86,9 @@ RESULTS_CSV: Path = REPORTS_DIR / "results.csv"  # shared results file (all mode
 FORECASTS_DIR: Path = REPORTS_DIR / "forecasts"  # one parquet per model, period and origin step
 VAL_BACKTEST_CSV: Path = RESULTS_DIR / "backtest_val.csv"
 VAL_BACKTEST_REPORT: Path = REPORTS_DIR / "backtest_val.md"
+TEST_BACKTEST_CSV: Path = RESULTS_DIR / "backtest_test.csv"  # final 2016 run (scripts/run_all.py)
+TEST_BACKTEST_REPORT: Path = REPORTS_DIR / "backtest_test.md"
+FINAL_ORIGIN_STEP: int = 1  # final 2016 run: forecasts from every hour
 QUANTILES: tuple[float, float] = (0.1, 0.9)  # q10 and q90; nominal interval coverage 80 %
 # Leakage check (testing-and-quality spec): flag a model whose MAE at any horizon is
 # below this fraction of Naive's MAE at the same horizon.
@@ -124,3 +127,4 @@ RPT_VAL_REPORT: Path = REPORTS_DIR / "rpt1_val.md"
 
 # --- Reproducibility ---------------------------------------------------------
 SEED: int = 42
+DEFAULT_SUITE_SECONDS: int = 120  # `pytest` without options must finish faster (testing spec)

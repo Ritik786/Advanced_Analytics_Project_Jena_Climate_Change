@@ -56,6 +56,7 @@ class Spy(Forecaster):
         return Forecast(np.zeros(horizon))
 
 
+# Requirement: Rolling-origin backtest without leakage
 # Scenario: Models never see the future
 def test_history_ends_at_origin_and_targets_lie_after_it():
     spy = Spy()
@@ -88,6 +89,7 @@ def test_irregular_series_is_refused():
         rolling_forecasts(SeasonalNaive(), y, START, END)
 
 
+# Requirement: Test year is protected
 # Scenario: Tuning run touches 2016
 def test_test_period_is_refused_before_fitting():
     spy = Spy()
@@ -132,6 +134,7 @@ def test_coverage_counts_interval_bounds_as_inside():
     assert score(fc, 1.0)["coverage"].iloc[0] == 1.0
 
 
+# Requirement: MASE scale
 def test_mase_scale_is_seasonal_naive_mae_on_training_only():
     idx = pd.date_range(config.TRAIN_END - pd.Timedelta(days=9) + pd.Timedelta(hours=1),
                         config.TRAIN_END + pd.Timedelta(days=5), freq="h")
@@ -234,6 +237,7 @@ def _metrics(model, mae):
                          "rmse": mae, "mae": mae, "mase": mae, "coverage": np.nan})
 
 
+# Requirement: Shared results file
 def test_append_results_adds_new_and_replaces_same_run(tmp_path):
     path = tmp_path / "results.csv"
     first = _metrics("A", [1.0, 2.0])
@@ -262,7 +266,7 @@ def test_append_results_drops_columns_of_an_older_layout(tmp_path):
     assert pd.read_csv(path)["n_origins"].dtype.kind == "i"
 
 
-# Requirement (testing-and-quality): Sanity check against baseline
+# Requirement: Sanity check against baseline (testing-and-quality spec)
 def test_model_far_better_than_naive_is_flagged():
     results = pd.concat([_metrics("Naive", [1.0, 3.0]),
                          _metrics("Honest", [0.6, 2.5]),  # 60 % / 83 % of Naive
@@ -311,6 +315,7 @@ def test_real_naive_is_never_flagged_against_itself():
 
 
 # Coarser origin step for expensive tuning runs
+# Requirement: Origin step for tuning runs
 def test_origin_step_spaces_origins_and_keeps_targets_in_period():
     spy = Spy()
     fc = rolling_forecasts(spy, hourly_frame()[T], START, END, origin_step=168)

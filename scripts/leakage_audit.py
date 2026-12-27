@@ -26,6 +26,7 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 from jena_forecast import config  # noqa: E402
+from jena_forecast.seeds import set_seeds  # noqa: E402
 from jena_forecast.backtest import future_perturbation_audit  # noqa: E402
 from jena_forecast.baselines import all_baselines  # noqa: E402
 from jena_forecast.foundation import LightGBMDirect, RPT1Direct, chronos_grid  # noqa: E402
@@ -88,6 +89,7 @@ def run(include_chronos: bool = True) -> pd.DataFrame:
 
 
 def main() -> int:
+    set_seeds()
     parser = argparse.ArgumentParser()
     parser.add_argument("--no-chronos", action="store_true")
     args = parser.parse_args()

@@ -17,11 +17,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from jena_forecast import config  # noqa: E402
+from jena_forecast.seeds import set_seeds  # noqa: E402
 from jena_forecast.data import load_raw, prepare, validate_hourly  # noqa: E402
 from jena_forecast.quality import build_report  # noqa: E402
 
 
 def main() -> int:
+    set_seeds()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     if not config.RAW_CSV_PATH.exists():
         print(f"Missing {config.RAW_CSV_PATH}. Run: python scripts/download_data.py")

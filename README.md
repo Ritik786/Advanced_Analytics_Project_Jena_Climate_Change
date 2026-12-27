@@ -40,7 +40,39 @@ streamlit run src/jena_forecast/dashboard.py
 
 It only reads saved results (`reports/results.csv`, `reports/results_rpt1.csv` if present,
 and the forecast files in `reports/forecasts/` written by the `scripts/run_*.py` backtests);
-it never trains a model. Models without saved results are not listed.
+it never trains a model. Models without saved results are not listed. It is served on
+`localhost` only (`.streamlit/config.toml`), so start it from the project root.
+
+## How to reproduce
+
+1. **Install** (Python 3.11). `requirements.lock.txt` pins the exact versions used; it was
+   made on Windows and includes Windows-only packages (e.g. `pywinpty`), so on Linux or
+   Colab install `requirements.txt` instead:
+   ```bash
+   python -m venv .venv
+   .venv\Scripts\activate                 # macOS / Linux: source .venv/bin/activate
+   pip install -r requirements.lock.txt   # or requirements.txt for the latest versions
+   pip install -e .
+   ```
+2. **Download the data** into `data/raw/`: `python scripts/download_data.py`
+3. **Run the scripts**, in this order (all seeded with `config.SEED`):
+   ```bash
+   python scripts/prepare_data.py         # hourly data + reports/data_quality.md
+   python scripts/run_eda.py              # EDA figures and tables
+   python scripts/run_backtest.py         # 2015: baselines
+   python scripts/run_lightgbm.py         # 2015: LightGBM
+   python scripts/run_chronos_tuning.py   # 2015: Chronos-2 context lengths (slow on CPU)
+   python scripts/leakage_audit.py        # future-perturbation leakage audit
+   python scripts/run_all.py              # all of the above, then the final 2016 backtest
+   ```
+   `run_all.py --skip-tuning` reuses the 2015 results; `--no-chronos` leaves out Chronos-2.
+   The 2016 test year is used only in its final step.
+4. **RPT-1 on Colab** (it needs a GPU): open `notebooks/rpt1_colab.ipynb` in Colab with a GPU
+   runtime, add the Colab secrets `GITHUB_TOKEN` (read-only) and `HF_TOKEN` (read, with access
+   to the gated `SAP/sap-rpt-1-oss` model), and run all cells. Put the downloaded
+   `results_rpt1.csv` into `reports/` and the `...RPT-1.parquet` file into `reports/forecasts/`.
+5. **Start the dashboard**: `streamlit run src/jena_forecast/dashboard.py`
+6. **Test**: `pytest` (default suite, under two minutes) and `pytest -m slow` before submission.
 
 ## Layout
 

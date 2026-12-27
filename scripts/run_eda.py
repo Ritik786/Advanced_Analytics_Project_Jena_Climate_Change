@@ -23,10 +23,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import pandas as pd  # noqa: E402
 
 from jena_forecast import config  # noqa: E402
+from jena_forecast.seeds import set_seeds  # noqa: E402
 from jena_forecast.eda import build_summary, compute_stats, make_figures, select_eda_data  # noqa: E402
 
 
 def main() -> int:
+    set_seeds()
     if not config.HOURLY_DATA_PATH.exists():
         print(f"Missing {config.HOURLY_DATA_PATH}. Run: python scripts/prepare_data.py")
         return 1

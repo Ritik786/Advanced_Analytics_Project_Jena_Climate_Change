@@ -1,6 +1,7 @@
 # Virtual environment & secrets
 .venv/
 .env
+.streamlit/secrets.toml
 
 # Data (downloaded / generated, never committed)
 data/raw/*

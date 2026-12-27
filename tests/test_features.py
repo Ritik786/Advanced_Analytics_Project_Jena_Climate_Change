@@ -179,6 +179,19 @@ def test_irregular_index_is_refused():
         build_features(df, 24)
 
 
+# --- Requirement: Complete rows only ------------------------------------------
+# Scenario: Warm-up rows are dropped
+@pytest.mark.parametrize("h", config.HORIZONS)
+def test_first_row_is_168_hours_after_the_start_and_complete(h):
+    df = hourly_frame()
+    table = feature_table(df, h)
+    assert table.index[0] == df.index[0] + pd.Timedelta(hours=168)
+    assert table.notna().all().all()
+
+
+# Scenario: Imputed targets are dropped -- see test_rows_with_imputed_target_are_dropped
+
+
 # --- Requirement: Leakage test -----------------------------------------------
 @pytest.mark.parametrize("h", config.HORIZONS)
 def test_future_changes_do_not_affect_past_features(h):
