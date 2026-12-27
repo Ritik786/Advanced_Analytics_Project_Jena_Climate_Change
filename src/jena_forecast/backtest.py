@@ -53,11 +53,13 @@ def rolling_forecasts(
     horizons=config.HORIZONS,
     origin_step: int = 1,
     covariates: pd.DataFrame | None = None,
+    fit_end: pd.Timestamp | None = None,
 ) -> pd.DataFrame:
     """Forecasts for the target hours in [start, end] at every horizon.
 
     `y` must be a regular hourly series covering the training period up to `end`;
-    the model is fitted on y up to config.TRAIN_END. Origins run from
+    the model is fitted on y up to `fit_end` (default config.TRAIN_END), which must lie
+    before the evaluation period (no scored target is ever fitted on). Origins run from
     start - max(horizons) to end - 1 h every `origin_step` hours. `covariates`
     (same index as y) is needed when the model declares covariates. Returns one row
     per (horizon, target) with columns origin, target, horizon, forecast (the
@@ -69,6 +71,9 @@ def rolling_forecasts(
         raise ValueError("y must be a regular hourly series.")
     if origin_step < 1:
         raise ValueError("origin_step must be at least 1 hour.")
+    fit_end = config.TRAIN_END if fit_end is None else pd.Timestamp(fit_end)
+    if fit_end >= start:
+        raise ValueError(f"{model.name}: fit end {fit_end} is inside the evaluation period.")
     cov = None
     if model.covariates:
         if covariates is None or not covariates.index.equals(y.index):
@@ -76,9 +81,9 @@ def rolling_forecasts(
         cov = covariates[list(model.covariates)]
 
     if cov is None:
-        model.fit(y.loc[: config.TRAIN_END])
+        model.fit(y.loc[:fit_end])
     else:
-        model.fit(y.loc[: config.TRAIN_END], past_covariates=cov.loc[: config.TRAIN_END])
+        model.fit(y.loc[:fit_end], past_covariates=cov.loc[:fit_end])
     max_h = max(horizons)
     values = y.to_numpy()
     index = y.index
@@ -105,6 +110,30 @@ def rolling_forecasts(
     return pd.DataFrame(
         rows, columns=["origin", "target", "horizon", "forecast", "q10", "q90", "actual"]
     )
+
+
+def forecast_path(model: Forecaster, hourly: pd.DataFrame, origin: pd.Timestamp,
+                  horizon: int = max(config.HORIZONS)) -> pd.DataFrame:
+    """Forecast of an already fitted model from one origin for hours 1..horizon, with the
+    history (and covariates) up to the origin only, like `rolling_forecasts`. Hours a
+    direct model does not forecast are NaN. Columns: model, origin, horizon, target,
+    forecast, q10, q90, actual (NaN where the data ends)."""
+    hist = hourly.loc[:origin]
+    if hist.index[-1] != origin:
+        raise ValueError(f"No data at the origin {origin}.")
+    y = hist[config.TARGET_COLUMN]
+    if model.covariates:
+        fc = model.predict(y, horizon, past_covariates=hist[list(model.covariates)])
+    else:
+        fc = model.predict(y, horizon)
+    targets = pd.date_range(origin + HOUR, periods=horizon, freq="h")
+    return pd.DataFrame({
+        "model": model.name, "origin": origin, "horizon": np.arange(1, horizon + 1), "target": targets,
+        "forecast": fc.median,
+        "q10": fc.q10 if fc.has_intervals else np.nan,
+        "q90": fc.q90 if fc.has_intervals else np.nan,
+        "actual": hourly[config.TARGET_COLUMN].reindex(targets).to_numpy(),
+    })
 
 
 def mase_scale(
@@ -135,8 +164,12 @@ def backtest(
     horizons=config.HORIZONS,
     allow_test: bool = False,
     origin_step: int = 1,
+    fit_ends: dict[str, pd.Timestamp] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Run every model; return (metrics table, all scored forecasts)."""
+    """Run every model; return (metrics table, all scored forecasts).
+
+    `fit_ends` maps a model name to a later fit end than config.TRAIN_END (the test run
+    refits the smoothing parameters on 2009-2015, config.ES_FIT_END_FOR_TEST)."""
     check_period(start, end, allow_test)
     data = hourly.loc[:end]
     y = data[config.TARGET_COLUMN]
@@ -149,7 +182,8 @@ def backtest(
         if len(cov_cols) != len(model.covariates):
             raise ValueError(f"{model.name}: covariates {model.covariates} not all in the data.")
         cov = data[cov_cols] if cov_cols else None
-        fc = rolling_forecasts(model, y, start, end, horizons, origin_step, cov)
+        fit_end = (fit_ends or {}).get(model.name)
+        fc = rolling_forecasts(model, y, start, end, horizons, origin_step, cov, fit_end)
         fc = fc[~imputed.reindex(fc["target"]).to_numpy()]
         fc.insert(0, "model", model.name)
         all_forecasts.append(fc)

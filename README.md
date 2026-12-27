@@ -65,12 +65,19 @@ it never trains a model. Models without saved results are not listed. It is serv
    python scripts/leakage_audit.py        # future-perturbation leakage audit
    python scripts/run_all.py              # all of the above, then the final 2016 backtest
    ```
-   `run_all.py --skip-tuning` reuses the 2015 results; `--no-chronos` leaves out Chronos-2.
-   The 2016 test year is used only in its final step.
+   `run_all.py --skip-tuning` reuses the 2015 results; `--no-chronos` leaves out Chronos-2;
+   `--final-only` runs only the final step. The 2016 test year is used only in that step, with
+   the settings frozen in `config.py` beforehand. It ends with `scripts/final_report.py`, which
+   builds `reports/results_final.csv`, `reports/final_report.md` (with the Diebold-Mariano
+   tests), `reports/figures/results_by_horizon.png` and `reports/figures/example_week.png` from
+   saved files only.
 4. **RPT-1 on Colab** (it needs a GPU): open `notebooks/rpt1_colab.ipynb` in Colab with a GPU
    runtime, add the Colab secrets `GITHUB_TOKEN` (read-only) and `HF_TOKEN` (read, with access
    to the gated `SAP/sap-rpt-1-oss` model), and run all cells. Put the downloaded
    `results_rpt1.csv` into `reports/` and the `...RPT-1.parquet` file into `reports/forecasts/`.
+   Section 7 of the notebook is the 2016 RPT-1 run (`run_rpt1.py --final`): put its files into
+   `reports/`, `reports/results/` and `reports/forecasts/` as the notebook says, then run
+   `python scripts/final_report.py` to add RPT-1 to the final results.
 5. **Start the dashboard**: `streamlit run src/jena_forecast/dashboard.py`
 6. **Test**: `pytest` (default suite, under two minutes) and `pytest -m slow` before submission.
 

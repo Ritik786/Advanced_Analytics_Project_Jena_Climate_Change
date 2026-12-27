@@ -144,7 +144,7 @@ def test_run_all_seeds_first(monkeypatch):
 @pytest.mark.slow
 def test_final_run_writes_2016_results_forecasts_and_report(tmp_path, monkeypatch):
     module = load()
-    test_end = config.TEST_START + pd.Timedelta(days=2) - pd.Timedelta(hours=1)
+    test_end = config.TEST_START + pd.Timedelta(days=21) - pd.Timedelta(hours=1)
     idx = pd.date_range(config.TRAIN_END - pd.Timedelta(days=60) + pd.Timedelta(hours=1), test_end, freq="h")
     rng = np.random.default_rng(config.SEED)
     n = len(idx)
@@ -164,7 +164,15 @@ def test_final_run_writes_2016_results_forecasts_and_report(tmp_path, monkeypatc
     monkeypatch.setattr(config, "RESULTS_DIR", tmp_path / "results")
     monkeypatch.setattr(config, "TEST_BACKTEST_CSV", tmp_path / "results" / "test.csv")
     monkeypatch.setattr(config, "TEST_BACKTEST_REPORT", tmp_path / "test.md")
-    monkeypatch.setattr(module, "run_script", lambda name: 0)
+    real_run_script = module.run_script
+    monkeypatch.setattr(module, "run_script", lambda name: real_run_script(name) if name == "final_report" else 0)
+    monkeypatch.setattr(config, "FINAL_EXAMPLE_ORIGIN", config.TEST_START + pd.Timedelta(days=7))
+    for name in ("RESULTS_FINAL_CSV", "FINAL_REPORT", "RPT_FINAL_RESULTS_CSV"):
+        monkeypatch.setattr(config, name, tmp_path / getattr(config, name).name)
+    for name in ("DM_TESTS_CSV", "ES_PARAMS_TEST_CSV", "EXAMPLE_WEEK_PATHS", "RPT_EXAMPLE_WEEK_PATHS"):
+        monkeypatch.setattr(config, name, tmp_path / "results" / getattr(config, name).name)
+    for name in ("FIG_RESULTS_BY_HORIZON", "FIG_EXAMPLE_WEEK"):
+        monkeypatch.setattr(config, name, tmp_path / "figures" / getattr(config, name).name)
 
     assert module.main(["--skip-tuning"], pipeline=FakePipeline()) == 0
     out = pd.read_csv(tmp_path / "results.csv")
@@ -177,3 +185,11 @@ def test_final_run_writes_2016_results_forecasts_and_report(tmp_path, monkeypatc
     saved = {pd.read_parquet(f)["model"].iloc[0] for f in config.FORECASTS_DIR.glob("2016*.parquet")}
     assert saved == expected
     assert "Final evaluation (2016)" in (tmp_path / "test.md").read_text(encoding="utf-8")
+    params = pd.read_csv(config.ES_PARAMS_TEST_CSV)
+    assert set(params["model"]) == {"SES", "Holt(damped)", "HoltWinters(m=24)"}
+    assert (pd.to_datetime(params["fit_end"]) == config.VAL_END).all()
+    paths = pd.read_parquet(config.EXAMPLE_WEEK_PATHS)
+    assert set(paths["model"]) == expected and (paths["origin"] == config.FINAL_EXAMPLE_ORIGIN).all()
+    assert set(pd.read_csv(config.RESULTS_FINAL_CSV)["model"]) == expected
+    assert len(pd.read_csv(config.DM_TESTS_CSV)) == len(config.DM_VERSUS) * len(config.DM_HORIZONS)
+    assert config.FIG_RESULTS_BY_HORIZON.exists() and config.FIG_EXAMPLE_WEEK.exists()

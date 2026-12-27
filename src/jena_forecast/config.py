@@ -92,6 +92,16 @@ TEST_BACKTEST_REPORT: Path = REPORTS_DIR / "backtest_test.md"
 FINAL_ORIGIN_STEP: int = 24  # one origin a day at 00:00, the same origins for every model
 ES_FIT_END_FOR_TEST: pd.Timestamp = VAL_END  # smoothing parameters refit on 2009-2015 (baseline spec)
 FINAL_EXAMPLE_ORIGIN: pd.Timestamp = pd.Timestamp("2016-07-04 00:00:00")  # example_week.png: 168 h after it
+DM_VERSUS: tuple[str, ...] = ("HoltWinters(m=24)", "Naive")  # Chronos-2 is tested against these
+DM_HORIZONS: tuple[int, ...] = (24, 168)
+DM_LOSS: str = "squared"  # Diebold-Mariano loss, matching the RMSE used for selection
+RESULTS_FINAL_CSV: Path = REPORTS_DIR / "results_final.csv"  # 2016 results of all models
+FINAL_REPORT: Path = REPORTS_DIR / "final_report.md"
+DM_TESTS_CSV: Path = RESULTS_DIR / "dm_tests.csv"
+ES_PARAMS_TEST_CSV: Path = RESULTS_DIR / "es_params_test.csv"  # parameters fitted on 2009-2015
+EXAMPLE_WEEK_PATHS: Path = RESULTS_DIR / "example_week_paths.parquet"
+FIG_RESULTS_BY_HORIZON: Path = FIGURES_DIR / "results_by_horizon.png"
+FIG_EXAMPLE_WEEK: Path = FIGURES_DIR / "example_week.png"
 QUANTILES: tuple[float, float] = (0.1, 0.9)  # q10 and q90; nominal interval coverage 80 %
 # Leakage check (testing-and-quality spec): flag a model whose MAE at any horizon is
 # below this fraction of Naive's MAE at the same horizon.
@@ -134,6 +144,9 @@ RPT_CONTEXT_SIZE: int = 2000  # most recent feature-table rows used as in-contex
 RPT_PREDICT_CHUNK: int = 256  # rows per predict call; a one-row chunk is padded (library bug)
 RPT_RESULTS_CSV: Path = REPORTS_DIR / "results_rpt1.csv"  # written by the Colab run
 RPT_VAL_REPORT: Path = REPORTS_DIR / "rpt1_val.md"
+RPT_FINAL_RESULTS_CSV: Path = REPORTS_DIR / "results_rpt1_final.csv"  # 2016 Colab run
+RPT_FINAL_REPORT: Path = REPORTS_DIR / "rpt1_final.md"
+RPT_EXAMPLE_WEEK_PATHS: Path = RESULTS_DIR / "example_week_paths_rpt1.parquet"
 
 # --- Reproducibility ---------------------------------------------------------
 SEED: int = 42

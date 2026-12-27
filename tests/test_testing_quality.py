@@ -95,7 +95,8 @@ def test_every_script_seeds_first():
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
         main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main")
-        first = main.body[0]
+        body = main.body[1:] if ast.get_docstring(main) else main.body  # a docstring may come first
+        first = body[0]
         assert (isinstance(first, ast.Expr) and isinstance(first.value, ast.Call)
                 and getattr(first.value.func, "id", "") == "set_seeds"), path.name
 

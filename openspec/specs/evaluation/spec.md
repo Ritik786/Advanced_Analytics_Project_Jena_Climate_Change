@@ -46,8 +46,9 @@ season: `y[origin + h - m * ceil(h / m)]`, with `m = SEASON_LENGTH` (24).
 - **THEN** `predict` raises an error
 
 ### Requirement: Rolling-origin backtest without leakage
-The backtest SHALL fit each model once on the training period, then issue a forecast at every hourly
-origin, passing only the target up to and including that origin. For every horizon in `HORIZONS` the
+The backtest SHALL fit each model once on the training period (for the test run, the smoothing
+models refit on 2009-2015, `config.ES_FIT_END_FOR_TEST`; a fit never reaches the evaluation period),
+then issue a forecast at every origin, passing only the target up to and including that origin. For every horizon in `HORIZONS` the
 scored targets SHALL be exactly the hours of the evaluation period, so origins start `max(HORIZONS)`
 hours before the period begins.
 
@@ -61,8 +62,9 @@ hours before the period begins.
 
 ### Requirement: Origin step for tuning runs
 The backtest SHALL take an `origin_step` (default 1 hour). Expensive tuning runs MAY use a coarser
-step (`config.TUNING_ORIGIN_STEP`, 168 h); each horizon then scores the period hours its origins
-reach. The step SHALL be stored with the results, and results with different steps SHALL NOT be
+step (`config.TUNING_ORIGIN_STEP`, 168 h), and the final 2016 run uses `config.FINAL_ORIGIN_STEP`
+(24 h, origins at 00:00, the same for every model); each horizon then scores the period hours its
+origins reach. The step SHALL be stored with the results, and results with different steps SHALL NOT be
 compared with each other.
 
 #### Scenario: Coarse origin step
@@ -124,3 +126,18 @@ A re-run SHALL replace the file of the same model, period and origin step.
 #### Scenario: Forecast file per model
 - **WHEN** a backtest script runs
 - **THEN** each of its models has one forecast file, whose rows are the forecasts that were scored
+
+### Requirement: Final evaluation report
+After the final 2016 run, `scripts/final_report.py` SHALL build, from saved results and forecasts
+only, `reports/results_final.csv` (all models, leakage rule applied), the figures
+`results_by_horizon.png` and `example_week.png`, and Diebold-Mariano tests of the Chronos-2 model
+chosen on 2015 against `config.DM_VERSUS` at `config.DM_HORIZONS`. No setting SHALL change after
+2016 results have been seen.
+
+#### Scenario: Overlapping forecast windows
+- **WHEN** the horizon is longer than the origin step
+- **THEN** the Diebold-Mariano variance uses autocovariances up to ceil(h / step) - 1 lags
+
+#### Scenario: RPT-1 added later
+- **WHEN** the Colab 2016 RPT-1 results are put into `reports/`
+- **THEN** re-running the report adds RPT-1 without running any other model
