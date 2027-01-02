@@ -10,6 +10,7 @@ Period 2016-01-01 00:00:00 to 2016-12-31 23:00:00; forecast origins every 24 h a
 | Holt(damped)           |         1 |         363 |  0.443 | 0.304 |  0.117 |      0.948 |        |
 | Chronos2(ctx=2048)     |         1 |         363 |  0.449 | 0.327 |  0.126 |      0.829 |        |
 | Chronos2+cov(ctx=2048) |         1 |         363 |  0.454 | 0.339 |  0.131 |      0.821 |        |
+| RPT-1                  |         1 |         363 |  0.516 | 0.337 |  0.130 |    nan     |        |
 | HoltWinters(m=24)      |         1 |         363 |  0.623 | 0.489 |  0.189 |      0.931 |        |
 | Naive                  |         1 |         363 |  0.721 | 0.547 |  0.211 |    nan     |        |
 | SES                    |         1 |         363 |  0.721 | 0.547 |  0.211 |      0.917 |        |
@@ -21,6 +22,7 @@ Period 2016-01-01 00:00:00 to 2016-12-31 23:00:00; forecast origins every 24 h a
 | Naive                  |        24 |         363 |  2.968 | 2.249 |  0.866 |    nan     |        |
 | SeasonalNaive(m=24)    |        24 |         363 |  2.968 | 2.249 |  0.866 |    nan     |        |
 | HoltWinters(m=24)      |        24 |         363 |  2.971 | 2.251 |  0.867 |      0.901 |        |
+| RPT-1                  |        24 |         363 |  3.069 | 2.332 |  0.898 |    nan     |        |
 | Holt(damped)           |        24 |         363 |  4.249 | 3.398 |  1.309 |      1.000 |        |
 | LightGBM               |       168 |         363 |  3.894 | 3.092 |  1.191 |    nan     |        |
 | Chronos2(ctx=2048)     |       168 |         363 |  4.538 | 3.614 |  1.392 |      0.738 |        |
@@ -28,6 +30,7 @@ Period 2016-01-01 00:00:00 to 2016-12-31 23:00:00; forecast origins every 24 h a
 | Naive                  |       168 |         363 |  5.229 | 4.146 |  1.597 |    nan     |        |
 | SeasonalNaive(m=24)    |       168 |         363 |  5.229 | 4.146 |  1.597 |    nan     |        |
 | SES                    |       168 |         363 |  5.229 | 4.146 |  1.597 |      0.997 |        |
+| RPT-1                  |       168 |         363 |  5.230 | 4.169 |  1.606 |    nan     |        |
 | HoltWinters(m=24)      |       168 |         363 |  5.270 | 4.179 |  1.610 |      0.983 |        |
 | Holt(damped)           |       168 |         363 |  5.880 | 4.565 |  1.758 |      1.000 |        |
 
@@ -53,7 +56,5 @@ Negative statistic: the first model has the lower loss. `lags`: autocovariance l
 | SES               |  0.9999 | nan         | nan        | nan   | 2015-12-31 23:00:00 |
 | Holt(damped)      |  0.9999 |   0.91243   | nan        |   0.8 | 2015-12-31 23:00:00 |
 | HoltWinters(m=24) |  0.9067 |   9.067e-05 |   0.093294 | nan   | 2015-12-31 23:00:00 |
-
-RPT-1 needs a GPU: its 2016 results come from notebooks/rpt1_colab.ipynb (results_rpt1_final.csv); not added yet.
 
 Figures: results_by_horizon.png, example_week.png.

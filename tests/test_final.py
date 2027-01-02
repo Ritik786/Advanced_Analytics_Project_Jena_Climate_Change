@@ -220,6 +220,8 @@ def test_final_report_adds_rpt1_from_the_colab_files(tmp_path, monkeypatch):
 
 def test_final_report_without_2016_results_says_what_to_run(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "RESULTS_CSV", tmp_path / "results.csv")
+    # Isolate from the real Colab file, which would otherwise be merged in.
+    monkeypatch.setattr(config, "RPT_FINAL_RESULTS_CSV", tmp_path / "missing_rpt1_final.csv")
     pd.DataFrame({"model": ["Naive"], "horizon": [1], "period_start": [str(config.VAL_START)],
                   "period_end": [str(config.VAL_END)], "origin_step": [1], "mae": [1.0]}).to_csv(
         config.RESULTS_CSV, index=False)
